@@ -7,6 +7,13 @@ import TDSCarKitCore
 
 /// All listener/session state is confined to queue. UI callbacks are always main-thread.
 final class NativeReceiver {
+    // Installed only for the current instrument, and cleared before tearing down its session.
+    private var recoverOutput: ((String) -> Void)?
+
+    func recoverPausedOutput(localAddress: String) {
+        queue.async { [weak self] in self?.recoverOutput?(localAddress) }
+    }
+
     private let queue = DispatchQueue(label: "TDSCarKit.receiver")
     private var listener: NWListener?
     private var connections: [UUID: NWConnection] = [:]
@@ -326,13 +333,21 @@ final class NativeReceiver {
                         begin(live)
                     }
                 }
-                self.declaredJPEG.start(local: configuration.address, preset: preset,
-                    state: { [weak self] message in
-                        self?.log(message)
-                        self?.onTailingState?(message)
-                    },
-                    keyframe: { [weak self] in self?.requestKeyFrame(reason: CWL("自定义仪表协议")) },
-                    negotiated: preset.negotiatesCanvas ? resolved : nil)
+                let startOutput: (String, ((DeclaredJPEGProtocol.Display?) -> Void)?) -> Void = { [weak self] local, negotiated in
+                    guard let self else { return }
+                    self.declaredJPEG.start(local: local, preset: preset,
+                        state: { [weak self] message in
+                            self?.log(message)
+                            self?.onTailingState?(message)
+                        },
+                        keyframe: { [weak self] in self?.requestKeyFrame(reason: CWL("自定义仪表协议")) },
+                        negotiated: negotiated)
+                }
+                self.recoverOutput = { [weak self] local in
+                    guard self?.declaredJPEG.needsWiFiRecovery == true else { return }
+                    startOutput(local, nil)
+                }
+                startOutput(configuration.address, preset.negotiatesCanvas ? resolved : nil)
                 if preset.negotiatesCanvas { return }
             }
             begin(configuration)
@@ -418,13 +433,23 @@ final class NativeReceiver {
                 let log: (String) -> Void = { [weak self] in self?.log($0) }
                 let keyframe: () -> Void = { [weak self] in self?.requestKeyFrame(reason: "摩托车仪表解码恢复") }
                 if profile.transport == .kove800XEY {
+                    self.recoverOutput = { [weak self] _ in self?.kove800XEY.recoverIfPaused() }
                     self.kove800XEY.start(targetAddress: address.isEmpty ? profile.defaultAddress : address,
                                           width: profile.width, height: profile.height, onState: state, onLog: log, requestKeyframe: keyframe)
                 } else if profile.transport == .kove24 {
-                    self.kove24.start(localAddress: configuration.address, profile: .travel24,
-                        onState: state, onLog: log, onControl: { [weak self] control in
-                            self?.queue.async { [weak self] in self?.press(control) }
-                        }, requestKeyframe: keyframe)
+                    let startOutput: (String) -> Void = { [weak self] local in
+                        guard let self else { return }
+                        self.kove24.start(localAddress: local, profile: .travel24,
+                            onState: state, onLog: log, onControl: { [weak self] control in
+                                self?.queue.async { [weak self] in self?.press(control) }
+                            }, requestKeyframe: keyframe)
+                    }
+                    self.recoverOutput = { [weak self] local in
+                        guard let self, self.kove24.needsWiFiRecovery else { return }
+                        startOutput(local)
+                        keyframe()
+                    }
+                    startOutput(configuration.address)
                 } else if profile.transport == .easyConn {
                     let phone = configuration.tailingPhoneInfo ?? TailingPhoneInfo(package: Bundle.main.bundleIdentifier ?? "CarWithin",
                         versionCode: Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0,
@@ -470,11 +495,20 @@ final class NativeReceiver {
                     } else {
                         onNegotiatedCanvas = nil
                     }
-                    self.motorcyclePXC.start(localAddress: configuration.address, targetAddress: address, phone: phone,
-                        profile: profile.pxcProfile, onState: state, onLog: log, requestKeyframe: keyframe,
-                        onGiveUp: onGiveUp, onReconnected: onReconnected, onNegotiatedCanvas: onNegotiatedCanvas,
-                        onTouch: { [weak self] in self?.handleInstrumentTouch($0, run: generation) },
-                        instrumentTouchEnabled: configuration.instrumentTouchEnabled)
+                    let startOutput: (String) -> Void = { [weak self] local in
+                        guard let self else { return }
+                        self.motorcyclePXC.start(localAddress: local, targetAddress: address, phone: phone,
+                            profile: profile.pxcProfile, onState: state, onLog: log, requestKeyframe: keyframe,
+                            onGiveUp: onGiveUp, onReconnected: onReconnected, onNegotiatedCanvas: onNegotiatedCanvas,
+                            onTouch: { [weak self] in self?.handleInstrumentTouch($0, run: generation) },
+                            instrumentTouchEnabled: configuration.instrumentTouchEnabled)
+                    }
+                    self.recoverOutput = { [weak self] local in
+                        guard let self, self.motorcyclePXC.needsWiFiRecovery else { return }
+                        startOutput(local)
+                        keyframe()
+                    }
+                    startOutput(configuration.address)
                 } else if profile.transport == .kove450RRH264 {
                     // Connect this push sender only when an authenticated video source exists.
                     let token = self.koveVideoSource.currentRevision
@@ -483,11 +517,20 @@ final class NativeReceiver {
                         self.onMotorcycleState?(CWL("等待 CarPlay 视频源连接…"))
                     }
                 } else {
-                    let target = address.isEmpty ? (PxcConnection.gateway(for: configuration.address) ?? profile.defaultAddress) : address
-                    self.motorcycle.start(localAddress: configuration.address, targetAddress: target,
-                        device: configuration.motorcycleBluetoothID, profile: profile,
-                        eryaVideoPort: configuration.eryaVideoPort, eryaControlPort: configuration.eryaControlPort,
-                        onState: state, onLog: log, requestKeyframe: keyframe)
+                    let startOutput: (String) -> Void = { [weak self] local in
+                        guard let self else { return }
+                        let target = address.isEmpty ? (PxcConnection.gateway(for: local) ?? profile.defaultAddress) : address
+                        self.motorcycle.start(localAddress: local, targetAddress: target,
+                            device: configuration.motorcycleBluetoothID, profile: profile,
+                            eryaVideoPort: configuration.eryaVideoPort, eryaControlPort: configuration.eryaControlPort,
+                            onState: state, onLog: log, requestKeyframe: keyframe)
+                    }
+                    self.recoverOutput = { [weak self] local in
+                        guard let self, self.motorcycle.needsWiFiRecovery else { return }
+                        startOutput(local)
+                        keyframe()
+                    }
+                    startOutput(configuration.address)
                 }
             }
             if let profile = configuration.eylinkProfile {
@@ -506,22 +549,38 @@ final class NativeReceiver {
             }
             if let target = configuration.ninebotAddress {
                 let run = self.generation
-                self.ninebot.start(localAddress: configuration.address, targetAddress: target, mode: configuration.ninebotMode,
-                    onState: { [weak self] in self?.onNinebotState?($0) },
-                    onLog: { [weak self] in self?.log($0) },
-                    requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: CWL("九号解码恢复")) },
-                    currentWiFiAddress: ReceiverConfiguration.wifiIPv4Address,
-                    waitsForNavigationAfterLoss: requestNinebotNavigation != nil,
-                    requestNavigation: {
-                        DispatchQueue.main.async { requestNinebotNavigation?() }
-                    },
-                    onTransportRecovered: { [weak self] address in self?.watchVideoAfterReconnect(.ninebot, address: address, run: run) })
+                let startOutput: (String) -> Void = { [weak self] local in
+                    guard let self else { return }
+                    self.ninebot.start(localAddress: local, targetAddress: target, mode: configuration.ninebotMode,
+                        onState: { [weak self] in self?.onNinebotState?($0) },
+                        onLog: { [weak self] in self?.log($0) },
+                        requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: CWL("九号解码恢复")) },
+                        currentWiFiAddress: ReceiverConfiguration.wifiIPv4Address,
+                        waitsForNavigationAfterLoss: requestNinebotNavigation != nil,
+                        requestNavigation: {
+                            DispatchQueue.main.async { requestNinebotNavigation?() }
+                        },
+                        onTransportRecovered: { [weak self] address in self?.watchVideoAfterReconnect(.ninebot, address: address, run: run) })
+                }
+                self.recoverOutput = { [weak self] local in
+                    guard self?.ninebot.needsWiFiRecovery == true else { return }
+                    startOutput(local)
+                }
+                startOutput(configuration.address)
             }
             if let target = configuration.tailingSevenAddress {
-                self.tailingSeven.start(local: configuration.address, instrument: target, state: { [weak self] message in
-                    DispatchQueue.main.async { [weak self] in self?.onTailingState?(message) }
-                }, log: { [weak self] in self?.log($0) },
-                requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "台铃 7 寸视频连接") })
+                let startOutput: (String) -> Void = { [weak self] local in
+                    guard let self else { return }
+                    self.tailingSeven.start(local: local, instrument: target, state: { [weak self] message in
+                        DispatchQueue.main.async { [weak self] in self?.onTailingState?(message) }
+                    }, log: { [weak self] in self?.log($0) },
+                    requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "台铃 7 寸视频连接") })
+                }
+                self.recoverOutput = { [weak self] local in
+                    guard let self, self.tailingSeven.needsWiFiRecovery else { return }
+                    startOutput(local)
+                }
+                startOutput(configuration.address)
             }
             if let target = configuration.tailingAddress {
                 self.tailing.onLog = { [weak self] in self?.log($0) }
@@ -531,9 +590,19 @@ final class NativeReceiver {
                     versionCode: Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0,
                     model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
                     width: configuration.width, height: configuration.height, rotation: 1)
-                self.tailing.start(localAddress: configuration.address, targetAddress: target, phone: phone)
+                let startOutput: (String) -> Void = { [weak self] local in
+                    guard let self else { return }
+                    self.tailing.start(localAddress: local, targetAddress: target, phone: phone)
+                }
+                self.recoverOutput = { [weak self] local in
+                    guard let self, self.tailing.needsWiFiRecovery else { return }
+                    startOutput(local)
+                    self.tailing.onKeyframeRequest?()
+                }
+                startOutput(configuration.address)
             }
             if let target = configuration.zxmotoAddress, !target.isEmpty {
+                self.recoverOutput = { [weak self] local in self?.zxmoto.recoverIfPaused(localAddress: local) }
                 self.zxmoto.start(localAddress: configuration.address, targetAddress: target,
                     port: configuration.zxmotoPort, sourceWidth: configuration.width,
                     sourceHeight: configuration.height,
@@ -583,6 +652,10 @@ final class NativeReceiver {
                 self.carLinkDirect.onControl = { [weak self] in self?.press($0) }
                 self.carLinkDirect.onLog = { [weak self] in self?.log($0) }
                 self.carLinkDirect.onKeyframe = { [weak self] in self?.requestKeyFrame(reason: CWL("CarLink 直连")) }
+                self.recoverOutput = { [weak self] local in
+                    guard let self, self.carLinkDirect.needsWiFiRecovery else { return }
+                    self.carLinkDirect.start(headUnit: address, localIP: local, fps: configuration.maxFPS)
+                }
                 self.carLinkDirect.start(headUnit: address, localIP: localIP, fps: configuration.maxFPS)
             } else if configuration.carLinkHeadUnitAddress != nil {
                 DispatchQueue.main.async { [weak self] in self?.onCarLinkState?(CWL("请先加入 CarLink 车机可访问的 Wi-Fi。")) }
@@ -955,6 +1028,7 @@ final class NativeReceiver {
         (try? AnnexB.units(in: accessUnit))?.contains { codec.isRandomAccess($0) } ?? false
     }
     private func stopOnQueue() {
+        recoverOutput = nil
         stopBackgroundVideoMonitor()
         zeehoConfirmHeld = false
         DispatchQueue.main.async { [weak self] in self?.discoveryService?.stop(); self?.discoveryService = nil }
@@ -1179,24 +1253,32 @@ final class NativeReceiver {
                             let token = self.koveVideoSource.begin(source)
                             let address = configuration.motorcycleAddress ?? ""
                             let target = address.isEmpty ? MotorcycleProfile.kove450RRManIsland2.defaultAddress : address
-                            self.motorcycle.start(localAddress: configuration.address, targetAddress: target,
-                                device: nil, profile: .kove450RRManIsland2,
-                                eryaVideoPort: configuration.eryaVideoPort, eryaControlPort: configuration.eryaControlPort,
-                                koveContext: Kove450RRRecovery.context(local: configuration.address,
-                                    wifiAddress: ReceiverConfiguration.wifiIPv4Address,
-                                    sourceCurrent: { [lease = self.koveVideoSource] in lease.isCurrent(token) }),
-                                onState: { [weak self] message in
-                                    guard let self, self.koveVideoSource.isCurrent(token) else { return }
-                                    self.onMotorcycleState?(message)
-                                }, onLog: { [weak self] in self?.log($0) },
-                                requestKeyframe: { [weak self, weak media] in
-                                    self?.queue.async { [weak self, weak media] in
-                                        guard let self, let media, self.koveVideoSource.isCurrent(token),
-                                              self.motorcycle.koveInputEpoch != nil else { return }
-                                        if media.recoverMapIfSelected() { return }
-                                        self.requestKeyFrameOnQueue(reason: "KOVE450RR source recovery")
-                                    }
-                                })
+                            let startOutput: (String) -> Void = { [weak self, weak media] local in
+                                guard let self, let media, self.koveVideoSource.isCurrent(token) else { return }
+                                self.motorcycle.start(localAddress: local, targetAddress: target,
+                                    device: nil, profile: .kove450RRManIsland2,
+                                    eryaVideoPort: configuration.eryaVideoPort, eryaControlPort: configuration.eryaControlPort,
+                                    koveContext: Kove450RRRecovery.context(local: local,
+                                        wifiAddress: ReceiverConfiguration.wifiIPv4Address,
+                                        sourceCurrent: { [lease = self.koveVideoSource] in lease.isCurrent(token) }),
+                                    onState: { [weak self] message in
+                                        guard let self, self.koveVideoSource.isCurrent(token) else { return }
+                                        self.onMotorcycleState?(message)
+                                    }, onLog: { [weak self] in self?.log($0) },
+                                    requestKeyframe: { [weak self, weak media] in
+                                        self?.queue.async { [weak self, weak media] in
+                                            guard let self, let media, self.koveVideoSource.isCurrent(token),
+                                                  self.motorcycle.koveInputEpoch != nil else { return }
+                                            if media.recoverMapIfSelected() { return }
+                                            self.requestKeyFrameOnQueue(reason: "KOVE450RR source recovery")
+                                        }
+                                    })
+                            }
+                            self.recoverOutput = { [weak self] local in
+                                guard self?.motorcycle.needsWiFiRecovery == true else { return }
+                                startOutput(local)
+                            }
+                            startOutput(configuration.address)
                         } else if let token = self.koveVideoSource.end(source) {
                             self.keyframeSchedule.reset()
                             self.motorcycle.stop(koveReason: "CarPlay source ended")

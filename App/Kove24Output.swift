@@ -6,6 +6,7 @@ import VideoToolbox
 final class KoveOutput {
     private let queue = DispatchQueue(label: "CarWithin.kove.output", qos: .userInitiated)
     private var session: Session?
+    var needsWiFiRecovery: Bool { session?.hasFinished == true }
 
     deinit { stop() }
 
@@ -163,6 +164,7 @@ final class KoveOutput {
             }
         }
 
+        var hasFinished: Bool { lock.withLock { !acceptingFrames && !cancelled } }
         private var active: Bool { lock.withLock { !cancelled } }
 
         func refreshAfterTransition() {

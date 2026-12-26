@@ -6,6 +6,7 @@ import VideoToolbox
 final class MotorcycleOutput {
     private let queue: DispatchQueue
     private var session: Session?
+    var needsWiFiRecovery: Bool { session?.hasFinished == true }
 
     init(name: String = "cfmoto") {
         queue = DispatchQueue(label: "CarWithin.\(name)", qos: .userInitiated)
@@ -224,6 +225,7 @@ final class MotorcycleOutput {
             }
         }
 
+        var hasFinished: Bool { lock.withLock { !acceptingFrames && !cancelled } }
         private var active: Bool { lock.withLock { !cancelled } }
 
         func cancel(koveReason: String) { lock.withLock { cancelled = true }; erya?.close(); kove450RR?.close(reason: koveReason); yunmo?.close(); thinker?.close(); shouqu?.close() }

@@ -13,6 +13,7 @@ final class TailingSevenOutput {
     }
 
     private var session: Session?
+    var needsWiFiRecovery: Bool { session == nil }
 
     func start(local: String, instrument: String, state: @escaping (String) -> Void,
                log: @escaping (String) -> Void, requestKeyframe: @escaping () -> Void,

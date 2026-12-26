@@ -1,6 +1,76 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "断联恢复": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconnect on Wi-Fi"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ripristino su Wi-Fi"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wi-Fi 再接続時に復旧"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "斷線恢復"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "断联恢复"
+          }
+        }
+      }
+    },
+    "重新连上所选预设 Wi-Fi 并取得 IPv4 地址 0.5 秒后，启动已停止的 CarPlay 或恢复已退出的仪表输出。正在连接或投屏时保持当前状态。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Half a second after rejoining the selected Wi-Fi preset with an IPv4 address, restart CarPlay if stopped or resume stopped dashboard output. Active connections and connection attempts continue normally."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mezzo secondo dopo la riconnessione alla rete Wi-Fi selezionata con un indirizzo IPv4, riavvia CarPlay o ripristina la trasmissione al cruscotto se interrotti. Le connessioni attive o in corso proseguono normalmente."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択した Wi-Fi に再接続して IPv4 アドレスを取得した 0.5 秒後に、停止した CarPlay またはメーター出力を再開します。接続中や投影中はそのまま継続します。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新連上所選預設 Wi-Fi 並取得 IPv4 位址 0.5 秒後，啟動已停止的 CarPlay 或恢復已結束的儀表輸出。連線或投影進行中時維持目前狀態。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新连上所选预设 Wi-Fi 并取得 IPv4 地址 0.5 秒后，启动已停止的 CarPlay 或恢复已退出的仪表输出。正在连接或投屏时保持当前状态。"
+          }
+        }
+      }
+    },
     "默认 0 分钟，CarPlay 结束时立即停止后台保活。输入要延长的分钟数（正整数），收起键盘后保存。": {
       "extractionState": "manual",
       "localizations": {

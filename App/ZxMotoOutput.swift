@@ -24,7 +24,7 @@ final class ZxMotoOutput {
     private static let maxRetries = 5
 
     private struct Configuration {
-        let localAddress: String
+        var localAddress: String
         let targetAddress: String
         let port: UInt16
         let sourceWidth: Int
@@ -71,6 +71,14 @@ final class ZxMotoOutput {
 
     func stop() {
         queue.async { [weak self] in self?.stopOnQueue() }
+    }
+
+    func recoverIfPaused(localAddress: String) {
+        queue.async { [weak self] in
+            guard let self, var config = self.configuration, self.session == nil, self.retryWork == nil else { return }
+            config.localAddress = localAddress
+            self.begin(config)
+        }
     }
 
     func retryNow() {

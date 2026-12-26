@@ -51,6 +51,7 @@ struct CfmotoProfile: Equatable {
 final class CfmotoOutput {
     private let queue: DispatchQueue
     private var session: Session?
+    var needsWiFiRecovery: Bool { session?.hasFinished == true }
 
     init(name: String = "cfmoto") {
         queue = DispatchQueue(label: "CarWithin.\(name)", qos: .userInitiated)
@@ -566,6 +567,7 @@ final class CfmotoOutput {
             return buffer
         }
 
+        var hasFinished: Bool { lock.withLock { !acceptingFrames && !cancelled } }
         private var active: Bool { lock.withLock { !cancelled } }
 
         private func reconnectExpired(since: TimeInterval, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {

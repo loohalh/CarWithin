@@ -75,6 +75,19 @@ final class Kove800XEYOutput {
     }
 
 
+    func recoverIfPaused() {
+        queue.async { [weak self] in
+            guard let self, self.running else { return }
+            if self.control == nil { self.startControl() }
+            if self.video == nil {
+                self.frameCount = 0
+                self.opening = H264OpeningFrame()
+                self.startVideo()
+                self.requestKeyframe?()
+            }
+        }
+    }
+
     func stop() {
         queue.async { [weak self] in self?.stopLocked(notify: true) }
     }
@@ -214,10 +227,13 @@ final class Kove800XEYOutput {
                 self.parseControl()
             }
             if let error {
+                self.control = nil
+                c.cancel()
                 self.log("凯越：11113 接收失败 \(error.localizedDescription)")
                 return
             }
-            if !isComplete { self.receiveControl(c) }
+            if isComplete { self.control = nil; c.cancel() }
+            else { self.receiveControl(c) }
         }
     }
 
@@ -249,12 +265,16 @@ final class Kove800XEYOutput {
                 self.parseVideo()
             }
             if let error {
+                self.video = nil
+                c.cancel()
                 self.log("凯越：11111 接收失败 \(error.localizedDescription)")
                 self.videoReady = false
                 return
             }
             if isComplete {
                 self.videoReady = false
+                self.video = nil
+                c.cancel()
                 self.log("凯越：视频通道已关闭")
             } else {
                 self.receiveVideo(c)

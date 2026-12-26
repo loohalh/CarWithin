@@ -84,6 +84,7 @@ final class NinebotOutput {
 
     private let queue = DispatchQueue(label: "CarWithin.ninebot", qos: .userInitiated)
     private var session: Session?
+    var needsWiFiRecovery: Bool { session?.hasFinished == true }
 
     private var bmsImage: CGImage?
     private var bmsConfiguration = ANTBMSCardConfiguration()
@@ -842,6 +843,8 @@ final class NinebotOutput {
                 self.onState(message)
             }
         }
+
+        var hasFinished: Bool { lock.withLock { !acceptingFrames } }
 
         private func fail(_ error: Error) {
             let message = (error as? NinebotSocketError)?.isAddressInUse == true

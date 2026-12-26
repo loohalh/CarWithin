@@ -6,6 +6,7 @@ import VideoToolbox
 
 final class DeclaredJPEGOutput {
     private var session: Session?
+    var needsWiFiRecovery: Bool { session?.hasFinished == true }
     private var overlay: CGImage?
     private var overlayConfiguration = ANTBMSCardConfiguration()
 
@@ -42,6 +43,8 @@ final class DeclaredJPEGOutput {
         private let queue = DispatchQueue(label: "CarWithin.DeclaredJPEG")
         private let lock = NSLock()
         private var active = true
+        private var finished = false
+        var hasFinished: Bool { lock.withLock { finished && active } }
         private var ready = false
         private var pending = 0
         private var droppedInput = false
@@ -88,6 +91,7 @@ final class DeclaredJPEGOutput {
                         guard let self, let since = self.disconnectedAt,
                               self.lock.withLock({ self.active }) else { return }
                         guard ProcessInfo.processInfo.systemUptime - since < 180 else {
+                            self.lock.withLock { self.finished = true }
                             self.report("仪表重连超时，已停止重试")
                             return
                         }
@@ -320,6 +324,8 @@ final class DeclaredJPEGOutput {
                 if disconnectedAt == nil { disconnectedAt = ProcessInfo.processInfo.systemUptime }
                 report("仪表链路中断，等待重新连接…")
                 scheduleRetry()
+            } else {
+                lock.withLock { finished = true }
             }
         }
 

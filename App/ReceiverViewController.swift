@@ -106,6 +106,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private weak var settingsNavigation: UINavigationController?
     private let transportProbeButton = UIButton(type: .system)
     private let orientationControl = ChoiceMenu(items: [CWL("横屏"), CWL("竖屏")])
+    private let disconnectRecoverySwitch = UISwitch()
+    private var wifiRecoveryTask: Task<Void, Never>?
+    private var recoveredNetwork: (ssid: String, address: String)?
+    private let wifiRecoveryKey = "recoverOnPresetWiFi"
     private let wifiPathMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
     private var browserWiFiStability = WiFiStartupStability()
     private var lastWiFiPath: Network.NWPath?
@@ -1459,6 +1463,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.invalidateInstrumentScan()
+                self.checkWiFiRecovery(path)
                 if self.lastWiFiPath != path {
                     self.lastWiFiPath = path
                     self.browserWiFiStability.invalidate()
@@ -1498,6 +1503,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         ae6MemoryTimer?.invalidate()
         updateTimer?.invalidate()
         instrumentAutoStartTimer?.invalidate()
+        wifiRecoveryTask?.cancel()
         wifiPathMonitor.cancel()
         networkStartupTask?.cancel()
     }
@@ -1506,6 +1512,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func refreshWiFiPresetMenu() { reloadVisibleSettings() }
     private func applyWiFiPreset(_ preset: WiFiPreset) {
         WiFiPresetStore.select(preset.ssid)
+        checkWiFiRecovery(wifiPathMonitor.currentPath)
         ssidField.text = preset.ssid
         channelField.text = String(preset.channel)
         openNetworkSwitch.isOn = preset.isOpen
@@ -2279,6 +2286,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     @objc private func detectNetwork() { refreshCurrentNetwork(requestPermission: true) }
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        if disconnectRecoverySwitch.isOn { checkWiFiRecovery(wifiPathMonitor.currentPath) }
         guard awaitingNetworkPermission, manager.authorizationStatus != .notDetermined else { return }
         awaitingNetworkPermission = false
         guard activeWiFiForm != nil else { return }
@@ -3586,6 +3594,8 @@ extension ReceiverViewController {
         let legacyPiPEnabled = defaults.object(forKey: "pictureInPictureEnabled") as? Bool ?? true
         pictureInPictureTiming.selectedSegmentIndex = defaults.object(forKey: "pictureInPictureTiming") as? Int ?? (legacyPiPEnabled ? 1 : 0)
         pictureInPictureTiming.addTarget(self, action: #selector(pictureInPictureTimingChanged), for: .valueChanged)
+        disconnectRecoverySwitch.isOn = UserDefaults.standard.bool(forKey: wifiRecoveryKey)
+        disconnectRecoverySwitch.addTarget(self, action: #selector(disconnectRecoveryChanged), for: .valueChanged)
         keepAliveMinutesField.delegate = keepAliveMinutesField
         keepAliveMinutesField.keyboardType = .numberPad
         keepAliveMinutesField.text = String(keepAliveMinutes)
@@ -6028,11 +6038,57 @@ extension ReceiverViewController {
         ])
     }
 
+    @objc private func disconnectRecoveryChanged() {
+        UserDefaults.standard.set(disconnectRecoverySwitch.isOn, forKey: wifiRecoveryKey)
+        recoveredNetwork = nil
+        if disconnectRecoverySwitch.isOn, locationManager.authorizationStatus == .notDetermined {
+            locationManager.requestWhenInUseAuthorization()
+        }
+        checkWiFiRecovery(wifiPathMonitor.currentPath)
+    }
+
+    private func checkWiFiRecovery(_ path: Network.NWPath) {
+        wifiRecoveryTask?.cancel()
+        guard disconnectRecoverySwitch.isOn, path.status == .satisfied,
+              let preset = WiFiPresetStore.selected() else { recoveredNetwork = nil; return }
+        wifiRecoveryTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                let network = await NEHotspotNetwork.fetchCurrent()
+                guard let self, !Task.isCancelled, self.disconnectRecoverySwitch.isOn,
+                      WiFiPresetStore.selected()?.ssid == preset.ssid else { return }
+                if let network, network.ssid != preset.ssid { self.recoveredNetwork = nil; return }
+                if network == nil, [.denied, .restricted].contains(self.locationManager.authorizationStatus) { return }
+                if network != nil, let address = ReceiverConfiguration.wifiIPv4Address() {
+                    if let done = self.recoveredNetwork, done.ssid == preset.ssid, done.address == address { return }
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    guard !Task.isCancelled else { return }
+                    let confirmed = await NEHotspotNetwork.fetchCurrent()
+                    guard !Task.isCancelled, self.disconnectRecoverySwitch.isOn,
+                          WiFiPresetStore.selected()?.ssid == preset.ssid else { return }
+                    guard confirmed?.ssid == preset.ssid, ReceiverConfiguration.wifiIPv4Address() == address else {
+                        self.recoveredNetwork = nil
+                        continue
+                    }
+                    self.recoveredNetwork = (preset.ssid, address)
+                    guard self.modeControl.selectedSegmentIndex == 1, !self.waitingForNetwork else { return }
+                    if self.running { self.receiver.recoverPausedOutput(localAddress: address) }
+                    else if self.identity != nil { self.toggleReceiver() }
+                    return
+                }
+                if ReceiverConfiguration.wifiIPv4Address() == nil { self.recoveredNetwork = nil }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+    }
+
     private func experimentSections() -> [SettingsSection] {
         let keepAliveSection = SettingsSection(CWL("保活时间（实验）"), footer: CWL("默认 0 分钟，CarPlay 结束时立即停止后台保活。输入要延长的分钟数（正整数），收起键盘后保存。"), [
             .field(CWL("CarPlay 终止后保活时间"), icon: ("clock.fill", .systemBlue), keepAliveMinutesField)
         ])
-        var sections = [instrumentAutoStartSection(control: instrumentAutoStartSwitch), keepAliveSection, SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。"), [
+        let recoverySection = SettingsSection(footer: CWL("重新连上所选预设 Wi-Fi 并取得 IPv4 地址 0.5 秒后，启动已停止的 CarPlay 或恢复已退出的仪表输出。正在连接或投屏时保持当前状态。"), [
+            .control(CWL("断联恢复"), icon: ("arrow.clockwise.circle.fill", .systemGreen), disconnectRecoverySwitch)
+        ])
+        var sections = [instrumentAutoStartSection(control: instrumentAutoStartSwitch), recoverySection, keepAliveSection, SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。"), [
             .action(CWL("测试本机传输能力"), icon: ("checkmark.shield.fill", .systemPink), detail: { [unowned self] in self.statusLabel.text }) { [unowned self] in
                 self.testSameDeviceTransport()
             }
