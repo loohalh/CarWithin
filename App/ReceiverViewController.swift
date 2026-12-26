@@ -18,6 +18,21 @@ import ImageIO
 import UniformTypeIdentifiers
 import Security
 
+private final class KeepAliveMinutesField: UITextField, UITextFieldDelegate {
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)) || action == #selector(cut(_:)) { return false }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {}
+    override func cut(_ sender: Any?) {}
+
+    func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
+        let candidate = ((text ?? "") as NSString).replacingCharacters(in: range, with: string)
+        return candidate.isEmpty || (candidate.utf8.allSatisfy { (48...57).contains($0) } && Int(candidate) != nil)
+    }
+}
+
 final class ReceiverViewController: UIViewController, CLLocationManagerDelegate {
     private let receiver = NativeReceiver()
     private let antBMS = ANTBMSController()
@@ -383,6 +398,17 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var inlineVideoConstraints: [NSLayoutConstraint] = []
     private lazy var pictureInPicture = CarPlayPictureInPicture(surface: videoSurface)
     private let keepAlive = BackgroundKeepAlive()
+    private let keepAliveMinutesField = KeepAliveMinutesField()
+    private let keepAliveMinutesKey = "keepAliveMinutesAfterStop"
+    private var keepAliveMinutes: Int { UserDefaults.standard.integer(forKey: keepAliveMinutesKey) }
+
+    @objc private func saveKeepAliveMinutes() {
+        let minutes = Int(keepAliveMinutesField.text ?? "") ?? 0
+        keepAliveMinutesField.text = String(minutes)
+        UserDefaults.standard.set(minutes, forKey: keepAliveMinutesKey)
+        keepAlive.updateDelayedStop(minutes: minutes)
+    }
+
     private let keepAliveSwitch = UISwitch()
     private let headUnitOutput = ChoiceMenu(items: HeadUnitOutput.menuOrder.map(\.title), wrapsTitle: true)
     private enum HeadUnitOutput: Int {
@@ -2956,7 +2982,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         instrumentRecoveryDeferred = false
         pictureInPicture.stop { [weak self] in
             guard let self, !self.running else { return }
-            if !preservingBackgroundAudio { self.keepAlive.stop() }
+            if !preservingBackgroundAudio { self.keepAlive.stopAfterSession(minutes: self.keepAliveMinutes) }
             self.hideFullscreen()
             self.videoSurface.reset()
             self.inlineVideoContainer.isHidden = true
@@ -3321,7 +3347,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             guard let self, !self.running, !self.waitingForNetwork, self.localStartupID == restartID else { return }
             if (preservingBackgroundAudio || recoveringInstrument != nil), self.outputMode != recoveryOutput {
                 if recoveringNinebot { self.stopVehicleProjection() }
-                self.keepAlive.stop()
+                self.keepAlive.stopAfterSession(minutes: self.keepAliveMinutes)
                 self.endProjectionActivity()
                 return
             }
@@ -3333,7 +3359,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if !self.running, !self.waitingForNetwork { self.endProjectionActivity() }
             guard preservingBackgroundAudio || recoveringInstrument != nil else { return }
             guard self.running, let attemptID = self.localStartupID, attemptID != restartID else {
-                if !self.waitingForNetwork { self.keepAlive.stop() }
+                if !self.waitingForNetwork { self.keepAlive.stopAfterSession(minutes: self.keepAliveMinutes) }
                 return
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
@@ -3560,6 +3586,10 @@ extension ReceiverViewController {
         let legacyPiPEnabled = defaults.object(forKey: "pictureInPictureEnabled") as? Bool ?? true
         pictureInPictureTiming.selectedSegmentIndex = defaults.object(forKey: "pictureInPictureTiming") as? Int ?? (legacyPiPEnabled ? 1 : 0)
         pictureInPictureTiming.addTarget(self, action: #selector(pictureInPictureTimingChanged), for: .valueChanged)
+        keepAliveMinutesField.delegate = keepAliveMinutesField
+        keepAliveMinutesField.keyboardType = .numberPad
+        keepAliveMinutesField.text = String(keepAliveMinutes)
+        keepAliveMinutesField.addTarget(self, action: #selector(saveKeepAliveMinutes), for: .editingDidEnd)
         keepAliveSwitch.isOn = defaults.object(forKey: "backgroundKeepAlive") as? Bool ?? true
         keepAliveSwitch.addTarget(self, action: #selector(keepAliveChanged), for: .valueChanged)
         automaticVehiclePresetUpdate.isOn = defaults.object(forKey: Self.vehiclePresetAutoUpdateKey) as? Bool ?? true
@@ -3671,7 +3701,7 @@ extension ReceiverViewController {
         }
         nameField.addTarget(self, action: #selector(receiverNameChanged), for: .editingDidEnd)
         channelField.keyboardType = .numberPad
-        [nameField, ipField, ssidField, passwordField, channelField, carLifeAddressField, carLinkHeadUnitAddressField, tailingAddressField, tailingSevenAddressField, zxmotoAddressField, zxmotoPortField, ninebotAddressField, ninebot43AddressField, zeehoAddressField, zeehoSEPlusAddressField, qjZeehoAddressField, cfmotoAddressField, motorcycleAddressField, eryaVideoPortField, eryaControlPortField, eylinkAddressField, videoOutputPortField, secureVideoOutputPortField, httpsDomainField, httpsTokenField].forEach {
+        [keepAliveMinutesField, nameField, ipField, ssidField, passwordField, channelField, carLifeAddressField, carLinkHeadUnitAddressField, tailingAddressField, tailingSevenAddressField, zxmotoAddressField, zxmotoPortField, ninebotAddressField, ninebot43AddressField, zeehoAddressField, zeehoSEPlusAddressField, qjZeehoAddressField, cfmotoAddressField, motorcycleAddressField, eryaVideoPortField, eryaControlPortField, eylinkAddressField, videoOutputPortField, secureVideoOutputPortField, httpsDomainField, httpsTokenField].forEach {
             $0.returnKeyType = .done
             $0.addTarget($0, action: #selector(UIResponder.resignFirstResponder), for: .editingDidEndOnExit)
             if $0.inputAccessoryView == nil {
@@ -5999,7 +6029,10 @@ extension ReceiverViewController {
     }
 
     private func experimentSections() -> [SettingsSection] {
-        var sections = [instrumentAutoStartSection(control: instrumentAutoStartSwitch), SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。"), [
+        let keepAliveSection = SettingsSection(CWL("保活时间（实验）"), footer: CWL("默认 0 分钟，CarPlay 结束时立即停止后台保活。输入要延长的分钟数（正整数），收起键盘后保存。"), [
+            .field(CWL("CarPlay 终止后保活时间"), icon: ("clock.fill", .systemBlue), keepAliveMinutesField)
+        ])
+        var sections = [instrumentAutoStartSection(control: instrumentAutoStartSwitch), keepAliveSection, SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。"), [
             .action(CWL("测试本机传输能力"), icon: ("checkmark.shield.fill", .systemPink), detail: { [unowned self] in self.statusLabel.text }) { [unowned self] in
                 self.testSameDeviceTransport()
             }

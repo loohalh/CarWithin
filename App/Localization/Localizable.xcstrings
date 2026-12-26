@@ -1,6 +1,105 @@
 {
   "sourceLanguage": "zh-Hans",
   "strings": {
+    "默认 0 分钟，CarPlay 结束时立即停止后台保活。输入要延长的分钟数（正整数），收起键盘后保存。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The default is 0 minutes. Background keep-alive stops when CarPlay ends. To extend keep-alive, enter a whole number of minutes greater than zero. Dismiss the keyboard to save."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il valore predefinito è 0 minuti. Quando CarPlay termina, si interrompe anche l’attività in background. Per prolungarla, inserisci il numero di minuti come intero positivo. Chiudi la tastiera per salvare."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "初期値は0分です。CarPlayが終了すると、バックグラウンド動作も停止します。動作を延長するには、延長する分数を1以上の整数で入力してください。キーボードを閉じると保存されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认 0 分钟，CarPlay 结束时立即停止后台保活。输入要延长的分钟数（正整数），收起键盘后保存。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "預設為 0 分鐘，CarPlay 結束時立即停止背景保活。輸入要延長的分鐘數（正整數），收起鍵盤後儲存。"
+          }
+        }
+      }
+    },
+    "CarPlay 终止后保活时间": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep-alive after CarPlay stops"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Durata dell’attività dopo la fine di CarPlay"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CarPlay 終了後のバックグラウンド動作時間"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CarPlay 終止後保活時間"
+          }
+        }
+      }
+    },
+    "保活时间（实验）": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep-Alive Duration (Experimental)"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Durata dell’attività in background (sperimentale)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バックグラウンド動作時間（実験的機能）"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保活时间（实验）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保活時間（實驗）"
+          }
+        }
+      }
+    },
     "收到九号仪表应答": {
       "extractionState": "manual",
       "localizations": {

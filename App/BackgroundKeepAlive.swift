@@ -23,6 +23,8 @@ final class BackgroundKeepAlive {
     private var player: AVAudioPlayer?
     private var observers: [NSObjectProtocol] = []
     private var watchdog: Timer?
+    private var delayedStop: Timer?
+    private var sessionEndedAt: TimeInterval?
     private var restarts = 0
     private(set) var isRunning = false
     var isPlaying: Bool { player?.isPlaying == true }
@@ -39,6 +41,7 @@ final class BackgroundKeepAlive {
 
     @discardableResult
     func start() -> Bool {
+        cancelDelayedStop()
         if isRunning {
             // A route change can stop playback just before the app is suspended.
             // Do not wait for the two-second watchdog after leaving the foreground.
@@ -77,7 +80,30 @@ final class BackgroundKeepAlive {
         return true
     }
 
+    func stopAfterSession(minutes: Int) {
+        guard isRunning, minutes > 0 else { stop(); return }
+        if sessionEndedAt == nil { sessionEndedAt = ProcessInfo.processInfo.systemUptime }
+        updateDelayedStop(minutes: minutes)
+    }
+
+    func updateDelayedStop(minutes: Int) {
+        guard let sessionEndedAt else { return }
+        delayedStop?.invalidate()
+        let remaining = Double(minutes) * 60 - (ProcessInfo.processInfo.systemUptime - sessionEndedAt)
+        guard remaining > 0 else { stop(); return }
+        let timer = Timer(timeInterval: remaining, repeats: false) { [weak self] _ in self?.stop() }
+        delayedStop = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func cancelDelayedStop() {
+        delayedStop?.invalidate()
+        delayedStop = nil
+        sessionEndedAt = nil
+    }
+
     func stop() {
+        cancelDelayedStop()
         guard isRunning else { return }
         isRunning = false
         Self.setHolding(false)
