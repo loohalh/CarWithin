@@ -38,6 +38,22 @@ struct StopCarPlayIntent: AppIntent {
 }
 
 @available(iOS 16.0, *)
+struct RecoverDisconnectedCarPlayIntent: AppIntent {
+    static let title: LocalizedStringResource = "断联恢复"
+    static let openAppWhenRun = false
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        guard SceneDelegate.deliverRecoveryShortcut() else {
+            throw NSError(domain: "CarWithin.Shortcuts", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: CWL("未找到 CarWithin 接收控制器，已丢弃断联恢复指令。")
+            ])
+        }
+        return .result()
+    }
+}
+
+@available(iOS 16.0, *)
 struct CarWithinShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: StartLocalCarPlayIntent(), phrases: [
@@ -46,6 +62,9 @@ struct CarWithinShortcuts: AppShortcutsProvider {
         AppShortcut(intent: StopCarPlayIntent(), phrases: [
             "\(.applicationName) 停止 CarPlay"
         ], shortTitle: "停止 CarPlay", systemImageName: "stop.fill")
+        AppShortcut(intent: RecoverDisconnectedCarPlayIntent(), phrases: [
+            "\(.applicationName) 断联恢复"
+        ], shortTitle: "断联恢复", systemImageName: "arrow.clockwise.circle.fill")
     }
 }
 #endif
@@ -65,12 +84,21 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     private weak var receiverController: ReceiverViewController?
     private static var pendingProjection: ReceiverViewController.ProjectionCommand?
 
-    static func routeProjection(_ command: ReceiverViewController.ProjectionCommand) {
-        // An intent can execute while Shortcuts is bringing the single main scene forward.
-        let receiver = UIApplication.shared.connectedScenes.compactMap {
+    private static var existingReceiver: ReceiverViewController? {
+        UIApplication.shared.connectedScenes.compactMap {
             ($0.delegate as? SceneDelegate)?.receiverController
         }.first
-        if let receiver {
+    }
+
+    static func deliverRecoveryShortcut() -> Bool {
+        guard let receiver = existingReceiver else { return false }
+        receiver.receiveRecoveryShortcut()
+        return true
+    }
+
+    static func routeProjection(_ command: ReceiverViewController.ProjectionCommand) {
+        // An intent can execute while Shortcuts is bringing the single main scene forward.
+        if let receiver = existingReceiver {
             receiver.handleProjectionCommand(command)
         } else {
             pendingProjection = command

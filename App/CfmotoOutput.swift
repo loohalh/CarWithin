@@ -51,11 +51,12 @@ struct CfmotoProfile: Equatable {
 final class CfmotoOutput {
     private let queue: DispatchQueue
     private var session: Session?
-    var needsWiFiRecovery: Bool { session?.hasFinished == true }
 
     init(name: String = "cfmoto") {
         queue = DispatchQueue(label: "CarWithin.\(name)", qos: .userInitiated)
     }
+
+    var activeSessionSendingVideo: Bool? { session?.sendingVideo }
 
     deinit { stop() }
 
@@ -127,6 +128,16 @@ final class CfmotoOutput {
         /// 协商前用 profile 的默认值（5 寸 25 FPS / 2.5 Mbit/s），协商后用仪表报的 fps 换算。
         private var effectiveFps: Int
         private var effectiveBitrate: Int
+        private var lastVideoWrite: TimeInterval?
+        var sendingVideo: Bool {
+            lock.withLock {
+                guard !cancelled, connection != nil, let lastVideoWrite else { return false }
+                return ProcessInfo.processInfo.systemUptime - lastVideoWrite < 10
+            }
+        }
+        private func recordVideoWrite() {
+            lock.withLock { lastVideoWrite = ProcessInfo.processInfo.systemUptime }
+        }
         private var connection: PxcConnection?
         private var decoder: TailingH264Decoder?
         private var encoder: H264Encoder?
@@ -301,6 +312,7 @@ final class CfmotoOutput {
                             try conn.checkHealth()
                             if onNegotiatedCanvas != nil, !reportedFirstWrite, conn.hasWrittenLegacyVideo {
                                 reportedFirstWrite = true
+                                onLog("\(profile.label) PXC 已确认首帧写出")
                                 report(CWL("正在向仪表发帧 · {1}", ["\(encodeWidth)×\(encodeHeight) · H.264"]))
                             }
                             if respondsToEveryPull { try conn.waitForH264Request() }
@@ -371,12 +383,14 @@ final class CfmotoOutput {
                                 }
                                 guard let recovered else { throw TailingError.timeout("等待 H.264 编码画面") }
                                 try conn.sendH264(recovered.data, keyframe: recovered.isKeyframe)
+                                recordVideoWrite()
                                 retryAttempt = 0; disconnectedSince = nil
                                 first = false
                                 if !reportedFirstWrite { reportVideoSubmitted() }
                                 continue
                             }
                             try conn.sendH264(result.data, keyframe: result.isKeyframe)
+                            recordVideoWrite()
                             retryAttempt = 0; disconnectedSince = nil
                             first = false
                             if !reportedFirstWrite { reportVideoSubmitted() }
@@ -492,6 +506,7 @@ final class CfmotoOutput {
                     }
                     let writeStarted = ProcessInfo.processInfo.systemUptime
                     guard try conn.sendVogeVideo(frame.data, keyframe: frame.isKeyframe, generation: generation) else { break }
+                    recordVideoWrite()
                     needsKeyframe = false
                     missingFrameSince = nil
                     let sent = ProcessInfo.processInfo.systemUptime
@@ -567,7 +582,6 @@ final class CfmotoOutput {
             return buffer
         }
 
-        var hasFinished: Bool { lock.withLock { !acceptingFrames && !cancelled } }
         private var active: Bool { lock.withLock { !cancelled } }
 
         private func reconnectExpired(since: TimeInterval, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
@@ -612,7 +626,7 @@ final class CfmotoOutput {
 
         private func clearConnection(_ target: PxcConnection) {
             lock.withLock {
-                if connection === target { connection = nil }
+                if connection === target { connection = nil; lastVideoWrite = nil }
             }
         }
 

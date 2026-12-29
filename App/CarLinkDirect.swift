@@ -47,14 +47,6 @@ final class CarLinkDirect {
         #endif
     }
 
-    var needsWiFiRecovery: Bool {
-        #if CARLINK_DIRECT
-        return session == nil || failed
-        #else
-        return false
-        #endif
-    }
-
     func start(headUnit: String, localIP: String, fps: Int) {
         stop()
         #if CARLINK_DIRECT

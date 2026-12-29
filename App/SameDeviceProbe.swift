@@ -23,6 +23,7 @@ final class SameDeviceProbe {
     private var receivedVideo = false
     private var expectsLocalControl = true
     private var restartedAfterHandoff = false
+    var onStartupDeadline: (() -> Void)?
     var onLog: ((String) -> Void)?
     var onFinished: ((String) -> Void)?
     var onStage: ((String) -> Void)?
@@ -49,6 +50,7 @@ final class SameDeviceProbe {
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
                 guard let self, self.active, self.generation == run, !self.requested, !self.controlVerified else { return }
+                self.onLog?("iAP2 20 秒检查：" + self.startupDiagnostics)
                 // Older iPhones may finish identification before announcing CarPlay availability.
                 // Keep the existing outer deadline and wait for the real availability notification.
                 if self.linked && self.authenticated && self.identified { return }
@@ -57,6 +59,7 @@ final class SameDeviceProbe {
             DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self] in
                 guard let self, self.active, self.generation == run else { return }
                 if self.receivedVideo { return }
+                self.onLog?("iAP2 45 秒仍未收到视频关键帧：" + self.startupDiagnostics)
                 if !self.requested && !self.controlVerified {
                     self.finish(CWL("配件识别已完成，iPhone 尚未允许启动 CarPlay。"))
                 } else if self.expectsLocalControl && !self.controlVerified {
@@ -66,7 +69,10 @@ final class SameDeviceProbe {
                         self.finish(CWL("CarPlay 控制连接尚未通过验证，请检查 Wi-Fi 后重试。"))
                     }
                 } else if self.expectsLocalControl {
-                    if #available(iOS 17, *) { return }
+                    if #available(iOS 17, *) {
+                        self.onStartupDeadline?()
+                        return
+                    }
                     switch self.milestone {
                     case .record:
                         self.finish(CWL("CarPlay 已开始会话，但 45 秒内未请求视频流。"))
@@ -81,6 +87,10 @@ final class SameDeviceProbe {
             }
         } catch { finish(CWL("本机传输失败：{1}", [String(describing: error.localizedDescription)])) }
     }
+    var startupDiagnostics: String {
+        "端点活动=\(active)，链路=\(linked)，认证=\(authenticated)，识别=\(identified)，已请求会话=\(requested)，控制已验证=\(controlVerified)，Wi-Fi IPv4=\(ReceiverConfiguration.wifiIPv4Address() ?? "无")"
+    }
+
     func stop() {
         active = false; generation = UUID(); transport.stop(); transport.onData = nil; parser = IAP2Parser()
         identity = nil; configuration = nil; messageBytes = Data(); sequence = 0x10; acknowledgement = 0

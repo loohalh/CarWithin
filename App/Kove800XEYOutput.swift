@@ -75,19 +75,6 @@ final class Kove800XEYOutput {
     }
 
 
-    func recoverIfPaused() {
-        queue.async { [weak self] in
-            guard let self, self.running else { return }
-            if self.control == nil { self.startControl() }
-            if self.video == nil {
-                self.frameCount = 0
-                self.opening = H264OpeningFrame()
-                self.startVideo()
-                self.requestKeyframe?()
-            }
-        }
-    }
-
     func stop() {
         queue.async { [weak self] in self?.stopLocked(notify: true) }
     }

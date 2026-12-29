@@ -12,8 +12,6 @@ final class TailingOutput {
     var onKeyframeRequest: (() -> Void)?
     private var session: TailingOutputSession?
 
-    var needsWiFiRecovery: Bool { session?.hasFailed == true }
-
     // Called only on NativeReceiver.queue.
     func start(localAddress: String, targetAddress: String, phone: TailingPhoneInfo) {
         stop()
@@ -79,7 +77,6 @@ final class TailingOutputSession: @unchecked Sendable {
             profile: .tailing43, phone: phone, ports: ports, identityProvider: identityProvider, log: log)
     }
 
-    var hasFailed: Bool { condition.lock(); defer { condition.unlock() }; return failed && !closed }
     var isClosed: Bool { condition.lock(); defer { condition.unlock() }; return closed }
     private var isActive: Bool { condition.lock(); defer { condition.unlock() }; return !closed && !failed }
 

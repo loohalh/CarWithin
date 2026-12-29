@@ -17,6 +17,11 @@ import PhotosUI
 import ImageIO
 import UniformTypeIdentifiers
 import Security
+import SystemConfiguration
+
+private extension Notification.Name {
+    static let reachabilityChanged = Notification.Name("CarWithin.reachabilityChanged")
+}
 
 private final class KeepAliveMinutesField: UITextField, UITextFieldDelegate {
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
@@ -107,9 +112,33 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let transportProbeButton = UIButton(type: .system)
     private let orientationControl = ChoiceMenu(items: [CWL("横屏"), CWL("竖屏")])
     private let disconnectRecoverySwitch = UISwitch()
-    private var wifiRecoveryTask: Task<Void, Never>?
-    private var recoveredNetwork: (ssid: String, address: String)?
+    private let instrumentWiFiJoinSwitch = UISwitch()
+    private let instrumentWiFiJoinKey = "autoJoinInstrumentWiFi"
+    private var monitoredWiFiPreset: WiFiPreset?
+    private var lastWiFiDiagnostic: String?
+    private var recoveryCheckNumber = 0
+    private var pendingRecoveryID: UUID?
+    private var manuallyStartedSession = false
+    private var canRecoverSession: Bool {
+        manuallyStartedSession && !keepAlive.delayExpired
+    }
+    private var automaticRecoveryEnabled: Bool {
+        disconnectRecoverySwitch.isOn && canRecoverSession
+    }
+    private var startingLocalReceiver = false
+    private var lastLocalAddress: String?
+    private var startSource = "未知"
+    private var recoverySessionID: UUID?
+    private var instrumentWiFiTimer: Timer?
+    private var instrumentWiFiJoinID: UUID?
+    private var retryInstrumentJoinOnActivation = false
+    private var monitoringInstrumentWiFi: Bool {
+        instrumentWiFiReference != nil || instrumentWiFiTimer != nil
+    }
+    private var instrumentWiFiReference: String?
     private let wifiRecoveryKey = "recoverOnPresetWiFi"
+    private var localReachability: SCNetworkReachability?
+    private let defaultPathMonitor = NWPathMonitor()
     private let wifiPathMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
     private var browserWiFiStability = WiFiStartupStability()
     private var lastWiFiPath: Network.NWPath?
@@ -751,7 +780,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if !running, !waitingForNetwork { endProjectionActivity() }
         case .stop:
             pendingRestartReason = nil
-            stop()
+            stop(source: "投影活动停止命令")
         }
     }
 
@@ -969,7 +998,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         refreshVideoOutputSummary()
 
         startButton.configuration = .filled(); startButton.setTitle(CWL("启动本机 CarPlay"), for: .normal)
-        startButton.addTarget(self, action: #selector(toggleReceiver), for: .touchUpInside)
+        startButton.addTarget(self, action: #selector(receiverButtonTapped), for: .touchUpInside)
         startButton.configuration?.cornerStyle = .large
         startButton.configuration?.image = UIImage(systemName: "play.fill")
         startButton.configuration?.imagePadding = 8
@@ -1235,6 +1264,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         receiver.onStaleInstrumentSource = { [weak self] instrument, startup in
             guard let self, self.running, self.localStartupID == startup, self.instrumentSourceRecovery == nil else { return }
             guard self.outputMode.recoveryInstrument == instrument else { return }
+            if self.automaticRecoveryEnabled {
+                self.performDisconnectRecovery(source: "\(instrument.name)仪表回连后视频源停滞", automatic: true)
+                return
+            }
             let reason = instrument == .ninebot
                 ? CWL("九号仪表网络已恢复，正在恢复 CarPlay 视频源")
                 : "\(instrument.name)仪表网络已恢复，正在恢复 CarPlay 视频源"
@@ -1352,6 +1385,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         receiver.onBrowserDisplay = { [weak self] display, viewerID in self?.browserReportedDisplay(display, viewerID: viewerID) }
         receiver.onStaleBrowserSource = { [weak self] in
             guard let self, self.running, self.outputMode == .browser else { return }
+            if self.automaticRecoveryEnabled {
+                self.performDisconnectRecovery(source: "浏览器回连后视频源停滞", automatic: true)
+                return
+            }
             let reason = CWL("浏览器已重连，CarPlay 视频源停止更新")
             if UIApplication.shared.applicationState == .background,
                self.keepAlive.isRunning, self.browserAddress != nil, self.browserBackgroundRecovery == .ready {
@@ -1381,7 +1418,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         pictureInPicture.onFailure = { [weak self] in
             guard let self, self.running else { return }
             if UIApplication.shared.applicationState == .background {
-                if !self.keepAlive.isRunning { self.stop() }
+                if !self.keepAlive.isRunning { self.stop(source: "画中画后台保持失败") }
             } else {
                 self.statusLabel.text = CWL("画中画未开启，可点「画中画」重试")
             }
@@ -1389,12 +1426,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         pictureInPicture.onStopped = { [weak self] in
             guard let self, self.running else { return }
             if UIApplication.shared.applicationState == .background {
-                if !self.keepAlive.isRunning { self.stop() }
+                if !self.keepAlive.isRunning { self.stop(source: "画中画后台保持失败") }
             } else {
                 self.resumeLocalVideo()
             }
         }
         keepAlive.onLog = { [weak self] in self?.log($0) }
+        keepAlive.onDelayedStop = { [weak self] in
+            guard let self, !self.running, !self.waitingForNetwork else { return }
+            self.endRecoverySession(reason: "延迟保活结束")
+        }
         pictureInPicture.onRestore = { [weak self] in
             self?.hideFullscreen()
         }
@@ -1404,7 +1445,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             self.listenerRetries.removeAll { now - $0 >= 60 }
             guard reason == .defunctListener, self.outputMode == .browser,
                   self.modeControl.selectedSegmentIndex == 1, self.videoOutputSwitch.isOn,
-                  self.listenerRetries.count < 2 else { self.stop(); return }
+                  self.listenerRetries.count < 2 else { self.stop(source: "接收服务失败：\(reason)"); return }
             self.listenerRetries.append(now)
             self.browserBackgroundRecovery = .awaitingVideo
             self.restartCarPlay(reason: CWL("浏览器投屏监听失效，正在恢复连接"), preservingBackgroundAudio: true)
@@ -1413,10 +1454,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             guard let self, self.running,
                   (instrument == .cfmoto && self.outputMode.cfmoto) ||
                   ((instrument == .zeeho62 || instrument == .zeeho) && self.outputMode.zeehoProfile != nil) else { return }
-            self.stop(allowInstrumentAutoRestart: true)
+            self.stop(allowInstrumentAutoRestart: true, source: "仪表输出持续失败")
         }
         bluetooth.onFailure = { [weak self] message in
-            self?.stop()
+            self?.stop(source: "蓝牙启动失败：\(message)")
             self?.statusLabel.text = message
         }
         bluetooth.onAdvertising = { [weak self] in
@@ -1439,7 +1480,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             })
         }
         sameDevice.onStage = { [weak self] message in
-            guard let self, self.running, !self.displayedVideo else { return }
+            guard let self else { return }
+            self.log("CarPlay 启动阶段：来源=\(self.startSource)，\(message)")
+            guard self.running, !self.displayedVideo else { return }
             if self.modeControl.selectedSegmentIndex == 2 {
                 self.statusLabel.text = CWL("正在连接 iPad…")
             } else {
@@ -1447,9 +1490,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 self.scheduleStartupHint()
             }
         }
+        sameDevice.onStartupDeadline = { [weak self] in
+            guard let self else { return }
+            self.log("CarPlay 启动阶段超时：iAP2 已连接但 45 秒未收到视频，来源=\(self.startSource)")
+            self.startingLocalReceiver = false
+        }
         sameDevice.onLog = { [weak self] in self?.log($0) }
         sameDevice.onFinished = { [weak self] message in
-            self?.stop()
+            self?.stop(source: "iAP2启动失败：\(message)")
             self?.statusLabel.text = message
         }
         #if DEBUG
@@ -1459,11 +1507,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             refreshScreenMenu()
         }
         #endif
+        defaultPathMonitor.start(queue: DispatchQueue(label: "CarWithin.defaultPath"))
+        startReachabilityNotifications()
         wifiPathMonitor.pathUpdateHandler = { [weak self] path in
+            let receivedAt = Date()
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.invalidateInstrumentScan()
-                self.checkWiFiRecovery(path)
+                self.logWiFiPath(path)
+                self.checkWiFiRecovery(path, callbackAt: receivedAt)
                 if self.lastWiFiPath != path {
                     self.lastWiFiPath = path
                     self.browserWiFiStability.invalidate()
@@ -1484,6 +1536,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         #else
         log(CWL("正在 iPhone/iPad 真机上运行"))
         #endif
+        for name in [UIApplication.protectedDataDidBecomeAvailableNotification, UIApplication.protectedDataWillBecomeUnavailableNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(protectedDataChanged(_:)), name: name, object: nil)
+        }
         NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(foregrounded), name: UIApplication.willEnterForegroundNotification, object: nil)
@@ -1500,19 +1555,23 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
     }
     deinit {
+        instrumentWiFiTimer?.invalidate()
         ae6MemoryTimer?.invalidate()
         updateTimer?.invalidate()
         instrumentAutoStartTimer?.invalidate()
-        wifiRecoveryTask?.cancel()
+        if let localReachability { SCNetworkReachabilitySetDispatchQueue(localReachability, nil) }
+        defaultPathMonitor.cancel()
         wifiPathMonitor.cancel()
         networkStartupTask?.cancel()
     }
 
     /// Presets are listed on their own settings page; refresh it if it is open.
-    private func refreshWiFiPresetMenu() { reloadVisibleSettings() }
+    private func refreshWiFiPresetMenu() {
+        refreshInstrumentWiFiMonitor()
+        reloadVisibleSettings()
+    }
     private func applyWiFiPreset(_ preset: WiFiPreset) {
         WiFiPresetStore.select(preset.ssid)
-        checkWiFiRecovery(wifiPathMonitor.currentPath)
         ssidField.text = preset.ssid
         channelField.text = String(preset.channel)
         openNetworkSwitch.isOn = preset.isOpen
@@ -2028,7 +2087,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                       guard let self, self.running else { return "stopped" }
                       return self.keepAlive.isPlaying ? "playing" : "silentStopped"
                   }, finish: { [weak self] in
-                      if let self, self.running || self.waitingForNetwork { self.stop() }
+                      if let self, self.running || self.waitingForNetwork { self.stop(source: "实验室结束会话") }
                   })
         guard identity != nil else { lab.send("noIdentity"); return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
@@ -2286,7 +2345,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
     @objc private func detectNetwork() { refreshCurrentNetwork(requestPermission: true) }
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        if disconnectRecoverySwitch.isOn { checkWiFiRecovery(wifiPathMonitor.currentPath) }
         guard awaitingNetworkPermission, manager.authorizationStatus != .notDetermined else { return }
         awaitingNetworkPermission = false
         guard activeWiFiForm != nil else { return }
@@ -2350,7 +2408,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         #endif
         let saveWiFi = needsNetworkDetails && carLinkHandoff == nil
         do { if saveWiFi { try WiFiCredentials.save(config.password, for: config.ssid) } }
-        catch { statusLabel.text = CWL("无法安全保存 Wi-Fi 密码，请重试。"); return false }
+        catch {
+            log("保存 Wi-Fi 凭据失败，OSStatus=\((error as NSError).code)，\(diagnosticState)")
+            statusLabel.text = CWL("无法安全保存 Wi-Fi 密码，请重试。")
+            return false
+        }
         if saveWiFi {
             passwordStatus.text = WiFiCredentials.savedMessage(for: config.ssid)
             UserDefaults.standard.set(config.ssid, forKey: "wifiSSID")
@@ -2483,27 +2545,58 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         log("无极 250RR · 已停止测试图案")
     }
 
-    @objc private func toggleReceiver() {
+    @objc private func receiverButtonTapped() {
+        if running || waitingForNetwork {
+            invalidateInstrumentScan()
+            stop(userInitiated: true, source: "用户点击停止按钮")
+            return
+        } else if modeControl.selectedSegmentIndex == 1 {
+            pendingRecoveryID = nil
+            manuallyStartedSession = true
+        }
         invalidateInstrumentScan()
-        if running || waitingForNetwork { stop(); return }
+        startSource = "启动按钮"
+        startReceiver()
+        if !running && !waitingForNetwork { endRecoverySession(reason: "手动启动未建立会话") }
+    }
+
+    private func toggleReceiver() {
+        invalidateInstrumentScan()
+        if running || waitingForNetwork { stop(source: "toggleReceiver 停止分支"); return }
+        startSource = "toggleReceiver 启动分支"
+        startReceiver()
+    }
+
+    private func startReceiver(recoveryID: UUID? = nil) {
+        let forRecovery = recoveryID != nil
+        recoverySessionID = recoveryID
+        defer {
+            if forRecovery && !running {
+                log("恢复启动提前退出，接收服务未启动")
+                recoverySessionID = nil
+            }
+        }
+        let startID = recoveryID ?? UUID()
+        log("CarPlay 启动请求：来源=\(startSource)，ID=\(startID)，IPv4=\(ReceiverConfiguration.wifiIPv4Address() ?? "无")")
         pendingWiFiStop.reset()
         stopVogeTestPattern()
         let startupAt = ProcessInfo.processInfo.systemUptime
         if modeControl.selectedSegmentIndex == 1 {
-            log("本机 CarPlay 启动计时：开始")
+            log("本机 CarPlay 启动计时：开始，来源=\(startSource)")
         }
         if !restartingAutomatically { networkRestartCount = 0 }
         clearStartupHint()
         updateCheckTask?.cancel()
         view.endEditing(true)
         refreshNetworkAddresses()
+        if forRecovery { log("网络地址已刷新，开始检查输出参数、信道、端口及凭据") }
         if outputMode == .carLinkDirect, modeControl.selectedSegmentIndex != 2 {
             let message: String?
-            if let handoff = carLinkHandoff, ReceiverConfiguration.wifiIPv4Address() != handoff.localAddress {
+            if !forRecovery, let handoff = carLinkHandoff, ReceiverConfiguration.wifiIPv4Address() != handoff.localAddress {
                 message = CWL("车机网络已变化，请重新连接。")
             } else if carLinkHandoff == nil && !CarLinkDirect.isAvailable {
                 message = CWL("当前构建未包含 CarLink 直连组件。")
-            } else if ReceiverConfiguration.wifiIPv4Address() == nil {
+            } else if !forRecovery, ReceiverConfiguration.wifiIPv4Address() == nil {
                 if modeControl.selectedSegmentIndex == 1 {
                     waitForLocalNetwork(waitingForVehicle: false)
                     return
@@ -2518,6 +2611,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 message = nil
             }
             if let message {
+                log("CarPlay 启动失败：来源=\(startSource)，阶段=CarLink 校验，原因=\(message)")
                 statusLabel.text = message
                 updateCarLinkStatus(message)
                 revealSettings(output: true)
@@ -2526,12 +2620,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         let channel = carLinkHandoff?.bootstrap.compatibleWiFiChannel ?? UInt8(channelField.text ?? "") ?? 36
         guard (1...196).contains(channel) else {
+            log("CarPlay 启动失败：阶段=参数检查，原因=兼容信道越界")
             revealSettings(); statusLabel.text = CWL("兼容信道请输入 1–196，或留空使用默认值 36。"); return
         }
         let outputPort: UInt16?
         let httpsPort: UInt16?
         if outputMode == .browser && videoOutputSwitch.isOn {
             if let error = browserPortError {
+                log("CarPlay 启动失败：阶段=参数检查，原因=浏览器端口无效")
                 statusLabel.text = error
                 revealSettings(output: true)
                 return
@@ -2540,6 +2636,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             httpsPort = secureBrowserPort
         } else if outputMode == .airPlay {
             guard let browserPort else {
+                log("CarPlay 启动失败：阶段=参数检查，原因=AirPlay 端口无效")
                 revealSettings(output: true)
                 return
             }
@@ -2551,6 +2648,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         }
         let requiresWiFiCredentials = needsNetworkDetails
         guard carLinkHandoff != nil || !requiresWiFiCredentials || openNetworkSwitch.isOn || !(passwordField.text ?? "").isEmpty else {
+            log("CarPlay 启动失败：阶段=参数检查，原因=缺少 Wi-Fi 凭据")
             stopVehicleProjection()
             statusLabel.text = CWL("请输入 Wi-Fi 密码；开放网络请选择“无密码”。")
             revealSettings(wifi: true); return
@@ -2579,13 +2677,18 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             return
         }
         if modeControl.selectedSegmentIndex == 1 {
-            guard let identity else { return }
-            guard let address = localCarPlayAddress else {
-                let waitingForVehicle = beginVehicleProjection()
-                waitForLocalNetwork(waitingForVehicle: waitingForVehicle)
+            if forRecovery { log("参数检查通过，检查 MFi 身份和本机地址") }
+            guard let identity else {
+                log("CarPlay 启动失败：阶段=载入 MFi 身份")
                 return
             }
-            let settlesBrowserNetwork = usesBrowserWiFiStability
+            guard let address = localCarPlayAddress ?? (forRecovery ? (lastLocalAddress ?? "127.0.0.1") : nil) else {
+                let waitingForVehicle = beginVehicleProjection()
+                waitForLocalNetwork(waitingForVehicle: waitingForVehicle)
+                refreshInstrumentWiFiMonitor()
+                return
+            }
+            let settlesBrowserNetwork = !forRecovery && usesBrowserWiFiStability
             if settlesBrowserNetwork, stableBrowserAddress(address) == nil {
                 waitForLocalNetwork(waitingForVehicle: false)
                 return
@@ -2603,11 +2706,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             if settlesBrowserNetwork, let changed = browserWiFiStability.lastChange {
                 config.retriesLocalSourceAfterWiFiChange = networkRestartCount > 0 || startupAt - changed < 20
             }
+            if forRecovery { log("MFi 身份已就绪，开始准备画面配置，使用地址=\(address)") }
             configureDisplay(&config)
+            if forRecovery { log("画面配置完成，开始校验接收配置") }
             #if DEBUG
             if let lab = InstrumentLab.current {
                 guard lab.preset == outputMode.rawValue, outputMode.usesInstrumentWiFi,
-                      importedVehicle == nil, outputMode != .declaredProtocol else { return }
+                      importedVehicle == nil, outputMode != .declaredProtocol else {
+                    log("CarPlay 启动失败：实验室配置与输出模式不匹配")
+                    return
+                }
                 if config.zeehoAddress != nil { config.zeehoAutomaticAddress = false; config.zeehoAddress = lab.host }
                 if config.motorcycleAddress != nil { config.motorcycleAddress = lab.host }
                 if outputMode.motorcycleProfile?.transport == .thinkerRide {
@@ -2628,19 +2736,28 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             #if os(iOS) && !targetEnvironment(macCatalyst)
             if #unavailable(iOS 17.0) { config.usesLocalIOS16Compatibility = true }
             #endif
-            do { try config.validate(requiresWiFiCredentials: requiresWiFiCredentials) } catch {
+            do { try config.validate(requiresLocalAddress: !forRecovery, requiresWiFiCredentials: requiresWiFiCredentials) } catch {
+                log("CarPlay 启动失败：来源=\(startSource)，阶段=配置校验，原因=\(error.localizedDescription)")
                 stopVehicleProjection()
                 log(CWL("无法启动本机 CarPlay：{1}", [String(describing: error.localizedDescription)]))
                 revealSettings(); statusLabel.text = error.localizedDescription; return
             }
+            if forRecovery { log("配置校验通过，更新显示比例") }
             liveDisplay = DisplayPlan(width: config.width, height: config.height, fps: config.maxFPS,
                                       codec: config.videoCodec, iconWidthMM: config.widthPhysicalMM)
             updateVideoAspect()
-            guard saveSettings(config) else { stopVehicleProjection(); return }
+            if forRecovery {
+                log("复用当前配置，跳过 saveSettings 和 Wi-Fi 凭据写入，开始检查后台保持")
+            } else if !saveSettings(config) {
+                stopVehicleProjection()
+                log("CarPlay 启动失败：阶段=保存设置")
+                return
+            }
             sessionHasVehicleButton = CarPlayInfo.vehicleButtonSize(in: config) != nil
             // Activate while foregrounded, before the virtual CarPlay route is selected.
             // Waiting until willResignActive can fail to acquire an audio session on CarAudio.
             if keepAliveSwitch.isOn { keepAlive.start() }
+            if forRecovery { log("后台保持检查完成，开关=\(keepAliveSwitch.isOn)，运行中=\(keepAlive.isRunning)，播放中=\(keepAlive.isPlaying)") }
             view.endEditing(true)
             running = true; modeControl.isEnabled = false; setEditing(false)
             startAE6MemoryMonitorIfNeeded()
@@ -2652,14 +2769,23 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             updateProjectionActivity(restartingAutomatically ? "reconnecting" : "connecting")
             refreshHandlebarBluetooth()
             UIApplication.shared.isIdleTimerDisabled = true
-            let startupID = UUID()
+            let startupID = startID
+            log("CarPlay 启动阶段：来源=\(startSource)，ID=\(startupID)，本机会话准备完成，等待接收服务监听")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+                guard let self, self.localStartupID == startupID, self.startingLocalReceiver else { return }
+                self.log("CarPlay 启动阶段超时：来源=\(self.startSource)，ID=\(startupID)，15 秒仍未收到视频首帧，\(self.sameDevice.startupDiagnostics)")
+            }
+            startingLocalReceiver = true
+            lastLocalAddress = address
             localStartupID = startupID
+            refreshInstrumentWiFiMonitor()
             var gate = CarLinkSourceStartupGate(requiresAuthentication: config.carLinkVehiclePort != nil)
             var preparedSource: ReceiverConfiguration?
             let startSource: (UInt16) -> Void = { [weak self] port in
                 guard let self, self.running, self.localStartupID == startupID, var live = preparedSource else { return }
                 live.port = port
                 self.controlBrowser.start()
+                self.log("CarPlay 启动阶段：来源=\(self.startSource)，ID=\(startupID)，控制监听已就绪，开始启动 iAP2 配件端点")
                 self.sameDevice.start(configuration: live, identity: identity)
             }
             if config.carLinkVehiclePort != nil {
@@ -2670,7 +2796,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                         self.carLinkHandoff?.pendingPIN?.clear()
                         if let port = gate.authenticationSucceeded() { startSource(port) }
                     case .failure(let message):
-                        self.stop()
+                        self.stop(source: "CarLink 车辆连接失败")
                         self.statusLabel.text = message
                         self.updateCarLinkStatus(message)
                     case .status(let message): self.updateCarLinkStatus(message)
@@ -2689,14 +2815,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             receiver.onProjectionVideoReady = { [weak self] in
                 guard let self, self.running, self.localStartupID == startupID else { return }
                 let elapsed = Int((ProcessInfo.processInfo.systemUptime - startupAt) * 1000)
-                self.log("本机 CarPlay 启动计时：收到首个视频关键帧，累计 \(elapsed) ms")
+                self.log("本机 CarPlay 启动计时：收到首个视频关键帧，累计 \(elapsed) ms，来源=\(self.startSource)，ID=\(startupID)")
+                self.startingLocalReceiver = false
                 self.sameDevice.didReceiveVideo()
                 self.updateProjectionActivity("video")
             }
             receiver.onListening = { [weak self] port, prepared in
                 guard let self, self.running, self.localStartupID == startupID else { return }
                 let elapsed = Int((ProcessInfo.processInfo.systemUptime - startupAt) * 1000)
-                self.log("本机 CarPlay 启动计时：控制监听就绪，累计 \(elapsed) ms")
+                self.log("本机 CarPlay 启动计时：控制监听就绪，累计 \(elapsed) ms，来源=\(self.startSource)，ID=\(startupID)")
                 var live = prepared; live.port = port
                 if prepared.declaredProtocolOutput?.negotiatesCanvas == true {
                     self.liveDisplay = DisplayPlan(width: live.width, height: live.height, fps: live.maxFPS,
@@ -2705,8 +2832,11 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 }
                 preparedSource = live
                 if let ready = gate.listenerReady(port) { startSource(ready) }
+                else { self.log("控制监听已就绪，等待 CarLink 认证") }
             }
+            if forRecovery { log("开始准备外接输出") }
             prepareExternalOutput(configuration: config)
+            if forRecovery { log("外接输出准备完成，提交接收服务启动请求") }
             let requestNinebotNavigation: (() -> Void)? = retriesNinebotNavigation && ninebotVehicle?.garage.selected != nil
                 ? { [weak self] in
                     guard let self, self.running, self.localStartupID == startupID,
@@ -2716,8 +2846,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer,
                            requestNinebotNavigation: requestNinebotNavigation, instrument: outputMode.recoveryInstrument,
                            instrumentStartupID: startupID)
+            if forRecovery { log("接收服务启动请求已提交，开始车辆投屏准备") }
             beginVehicleProjection()
-            if config.carLinkVehiclePort == nil { watchStartupAddress(address) }
+            if forRecovery { log("车辆投屏准备调用已返回，等待控制监听回调") }
+            if !forRecovery, config.carLinkVehiclePort == nil { watchStartupAddress(address) }
             return
         }
         guard let identity else { return }
@@ -2892,7 +3024,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     hint = CWL("请加入目标 Wi-Fi，返回后将自动继续。")
                 }
                 if step == .expired {
-                    self.stop()
+                    self.stop(source: "等待 Wi-Fi 超时")
                     self.statusLabel.text = linkLocal && address == nil
                         ? CWL("Wi-Fi 仍只有 169.254 地址。请重连热点，检查 DHCP 后重试。")
                         : CWL("等待 Wi-Fi 超时，请确认网络和 IPv4 地址后重新启动。")
@@ -2930,7 +3062,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 }
                 self.networkRestartCount += 1
                 self.log(CWL("启动期间 Wi-Fi 已切换或恢复，使用当前地址重新连接 CarPlay"))
-                self.stop(keepVehicleNavigation: true)
+                self.stop(keepVehicleNavigation: true, source: "启动期间 Wi-Fi 地址变化")
                 self.restartingAutomatically = true
                 self.toggleReceiver()
                 self.restartingAutomatically = false
@@ -2944,7 +3076,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     private func stop(keepVehicleNavigation: Bool = false, preservingBackgroundAudio: Bool = false,
-                      preservingProjectionActivity: Bool = false, allowInstrumentAutoRestart: Bool = false) {
+                      preservingProjectionActivity: Bool = false, allowInstrumentAutoRestart: Bool = false, userInitiated: Bool = false, source: String = "未标注", completion: (() -> Void)? = nil) {
+        log("CarPlay 停止请求：来源=\(source)，运行中=\(running)，等待网络=\(waitingForNetwork)，启动来源=\(startSource)，ID=\(localStartupID?.uuidString ?? "无")")
+        if userInitiated { endRecoverySession(reason: "用户点击停止按钮") }
+        startingLocalReceiver = false
+        if completion == nil, pendingRecoveryID != nil {
+            log("停止请求取消待执行的断联恢复")
+            pendingRecoveryID = nil
+        }
         if !preservingProjectionActivity { endProjectionActivity() }
         handlebarBluetooth.stop()
         if !keepVehicleNavigation { stopVehicleProjection() }
@@ -3001,13 +3140,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         hondaMirrorButton.isEnabled = true
         hondaMirrorButton.setTitle(CWL("恢复仪表投屏页"), for: .normal)
         displayedVideo = false; didRequestImmediatePiP = false
-        receiver.onListening = nil; bluetooth.stop(); sameDevice.stop(); controlBrowser.stop(); receiver.stop()
+        receiver.onListening = nil; bluetooth.stop(); sameDevice.stop(); controlBrowser.stop(); receiver.stop(completion: completion)
         receiverBrowser.stop()
         modeControl.isEnabled = true
         UIApplication.shared.isIdleTimerDisabled = false; setEditing(true)
         modeChanged()
         statusLabel.text = identity == nil ? CWL("需要导入 MFi 身份") : CWL("已停止")
-        log(CWL("CarPlay 接收已停止"))
+        log("CarPlay 接收已停止：来源=\(source)")
+        recoverySessionID = nil
     }
 
     private func clearStartupHint() {
@@ -3037,7 +3177,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         outputMode.cfmoto || isZeehoAutoStartOutput || outputMode == .tailing ||
             outputMode.ninebotMode != nil || outputMode == .shouqu || outputMode.motorcycleProfile?.autoStartPxcProfile != nil
     }
-    private func instrumentAutoStartEndpoint() -> (local: String, targets: [String], key: String, phoneType: PxcAutoStartProbe.PhoneType, ninebot: NinebotOutput.Mode?, shouqu: Bool, easyConn: CfmotoProfile?)? {
+    private typealias InstrumentEndpoint = (local: String, targets: [String], key: String, phoneType: PxcAutoStartProbe.PhoneType, ninebot: NinebotOutput.Mode?, shouqu: Bool, easyConn: CfmotoProfile?)
+    private func instrumentAutoStartEndpoint() -> InstrumentEndpoint? {
         let ninebot = outputMode.ninebotMode
         let shouqu = outputMode == .shouqu
         let easyConn = outputMode.motorcycleProfile?.autoStartPxcProfile
@@ -3066,6 +3207,24 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return (local, targets, "\(outputMode.rawValue):\(local):\(targets.joined(separator: ","))",
                 outputMode.cfmoto ? .android : .iOS, ninebot, shouqu, easyConn)
     }
+    nonisolated private static func verifyInstrument(_ endpoint: InstrumentEndpoint) -> Bool {
+        return endpoint.targets.contains {
+            if let mode = endpoint.ninebot {
+                return NinebotOutput.verifyInstrument(localIP: endpoint.local, targetIP: $0, mode: mode)
+            }
+            if let profile = endpoint.easyConn {
+                let variant = profile.pxcVariant
+                let advertised = variant.skipsEasyConnDiscovery ? nil :
+                    EasyConnDiscovery.find(expected: $0, timeout: 1.5, decodesVogeTXT: variant == .voge250RR)
+                return PxcAutoStartProbe.verify(localIP: endpoint.local, targetIP: $0,
+                    port: advertised?.port ?? 10930, phoneType: variant == .zontes150D ? .iOS : .android,
+                    package: profile.packageOverride ?? variant.packageName ?? advertised?.package)
+            }
+            let hello = endpoint.shouqu ? (try? ShouquProtocol.hello) : nil
+            return PxcAutoStartProbe.verify(localIP: endpoint.local, targetIP: $0,
+                                            phoneType: endpoint.phoneType, hello: hello)
+        }
+    }
     @objc private func instrumentAutoStartChanged(_ sender: UISwitch) {
         let enabled = sender.isOn
         instrumentAutoStartSwitch.setOn(enabled, animated: false)
@@ -3093,7 +3252,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if !outputMode.cfmoto, ReceiverConfiguration.wifiIPv4Address() == nil {
             instrumentAutoStartSuppressed = nil
         }
-        guard instrumentAutoStartSwitch.isOn, instrumentScan == nil, !instrumentAutoStartProbing, !running, !waitingForNetwork,
+        guard !automaticRecoveryEnabled,
+              instrumentAutoStartSwitch.isOn, instrumentScan == nil, !instrumentAutoStartProbing, !running, !waitingForNetwork,
               modeControl.selectedSegmentIndex == 1, identity != nil,
               UIApplication.shared.applicationState == .active, presentedViewController == nil else { return }
         let endpoint = instrumentAutoStartEndpoint()
@@ -3109,26 +3269,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         instrumentAutoStartProbing = true
         let generation = instrumentAutoStartGeneration
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let verified = endpoint.targets.contains {
-                if let mode = endpoint.ninebot {
-                    return NinebotOutput.verifyInstrument(localIP: endpoint.local, targetIP: $0, mode: mode)
-                }
-                if let profile = endpoint.easyConn {
-                    let variant = profile.pxcVariant
-                    let advertised = variant.skipsEasyConnDiscovery ? nil :
-                        EasyConnDiscovery.find(expected: $0, timeout: 1.5, decodesVogeTXT: variant == .voge250RR)
-                    return PxcAutoStartProbe.verify(localIP: endpoint.local, targetIP: $0,
-                        port: advertised?.port ?? 10930, phoneType: variant == .zontes150D ? .iOS : .android,
-                        package: profile.packageOverride ?? variant.packageName ?? advertised?.package)
-                }
-                let hello = endpoint.shouqu ? (try? ShouquProtocol.hello) : nil
-                return PxcAutoStartProbe.verify(localIP: endpoint.local, targetIP: $0,
-                                                phoneType: endpoint.phoneType, hello: hello)
-            }
+            let verified = Self.verifyInstrument(endpoint)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.instrumentAutoStartProbing = false
                 guard verified, generation == self.instrumentAutoStartGeneration,
+                      !self.automaticRecoveryEnabled,
                       self.instrumentAutoStartSwitch.isOn, !self.running, !self.waitingForNetwork,
                       self.modeControl.selectedSegmentIndex == 1,
                       UIApplication.shared.applicationState == .active, self.presentedViewController == nil,
@@ -3144,6 +3290,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         ensureInstrumentAutoStartTimer()
         if UIDevice.current.userInterfaceIdiom == .phone { modeControl.selectedSegmentIndex = 1 }
         UserDefaults.standard.set(modeControl.selectedSegmentIndex, forKey: "connectionMode")
+        refreshInstrumentWiFiMonitor()
         let local = modeControl.selectedSegmentIndex == 1
         let remote = modeControl.selectedSegmentIndex == 2
         receiverBrowser.stop(); remoteTarget = nil
@@ -3236,6 +3383,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         pictureInPicture.awaitAutomaticStart()
     }
     @objc private func becameActive() {
+        if retryInstrumentJoinOnActivation {
+            checkInstrumentWiFi(source: "回到前台", periodic: true)
+        }
         _ = stableBrowserAddress(browserAddress)
         scheduleInstrumentSuggestion()
         refreshNetworkAddresses()
@@ -3346,7 +3496,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         let recoveringNinebot = recoveringInstrument == .ninebot
         updateProjectionActivity("reconnecting")
         stop(keepVehicleNavigation: recoveringNinebot, preservingBackgroundAudio: preservingBackgroundAudio,
-             preservingProjectionActivity: true)
+             preservingProjectionActivity: true, source: "自动重启 CarPlay：\(reason)")
         let restartID = UUID()
         localStartupID = restartID
         if preservingBackgroundAudio && recoveringInstrument == nil { log(CWL("浏览器已连回，保留后台保持并尝试恢复 CarPlay")) }
@@ -3465,7 +3615,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             else if pictureInPicture.canKeepSessionInBackground { log(CWL("App 已进入后台，由画中画保持运行")) }
         } else {
             log(CWL("App 已进入后台且没有画中画或后台保持，iOS 会挂起 App，已停止 CarPlay"))
-            stop()
+            stop(source: "App 进入后台且没有后台保持")
         }
     }
     private func startAE6MemoryMonitorIfNeeded() {
@@ -3501,7 +3651,36 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func log(_ message: String) {
         log(message, completion: nil)
     }
-    private func log(_ message: String, completion: (() -> Void)?) {
+    @objc private func protectedDataChanged(_ notification: Notification) {
+        let available = notification.name == UIApplication.protectedDataDidBecomeAvailableNotification
+        log(available ? "受保护数据已可用" : "受保护数据即将不可用")
+    }
+
+    private var diagnosticState: String {
+        let app = UIApplication.shared
+        let state: String
+        switch app.applicationState {
+        case .active: state = "active"
+        case .inactive: state = "inactive"
+        case .background: state = "background"
+        @unknown default: state = "unknown"
+        }
+        // Protected data can remain available briefly after the screen locks.
+        let dataAvailable = app.isProtectedDataAvailable
+        let unlockEstimate = dataAvailable ? "可能已解锁" : "可能已锁定"
+        return "App状态=\(state)，活跃=\(app.applicationState == .active)，解锁状态推测=\(unlockEstimate)，受保护数据可用=\(dataAvailable)"
+    }
+
+    private func log(_ text: String, completion: (() -> Void)?) {
+        let message: String
+        if let id = pendingRecoveryID ?? recoverySessionID {
+            message = "[断联恢复 \(id.uuidString.prefix(8))] \(text) | \(diagnosticState)"
+        } else if text.hasPrefix("仪表入网") || text.hasPrefix("受保护数据") || text.hasPrefix("恢复跟踪") || text.hasPrefix("收到断联恢复")
+                    || text.hasPrefix("断联恢复") || text.hasPrefix("CarPlay 启动") || text.hasPrefix("CarPlay 停止") {
+            message = text + " | " + diagnosticState
+        } else {
+            message = text
+        }
         let timestamp = logClock.string(from: Date())
         lines.append("\(timestamp)  \(message)"); if lines.count > 200 { lines.removeFirst(lines.count - 200) }
         if logView.window != nil {
@@ -3594,6 +3773,8 @@ extension ReceiverViewController {
         let legacyPiPEnabled = defaults.object(forKey: "pictureInPictureEnabled") as? Bool ?? true
         pictureInPictureTiming.selectedSegmentIndex = defaults.object(forKey: "pictureInPictureTiming") as? Int ?? (legacyPiPEnabled ? 1 : 0)
         pictureInPictureTiming.addTarget(self, action: #selector(pictureInPictureTimingChanged), for: .valueChanged)
+        instrumentWiFiJoinSwitch.isOn = UserDefaults.standard.object(forKey: instrumentWiFiJoinKey) as? Bool ?? true
+        instrumentWiFiJoinSwitch.addTarget(self, action: #selector(instrumentWiFiJoinChanged), for: .valueChanged)
         disconnectRecoverySwitch.isOn = UserDefaults.standard.bool(forKey: wifiRecoveryKey)
         disconnectRecoverySwitch.addTarget(self, action: #selector(disconnectRecoveryChanged), for: .valueChanged)
         keepAliveMinutesField.delegate = keepAliveMinutesField
@@ -3952,6 +4133,7 @@ extension ReceiverViewController {
     }
 
     @objc private func headUnitOutputChanged() {
+        refreshInstrumentWiFiMonitor()
         invalidateInstrumentScan()
         stopVogeTestPattern()
         saveMotorcycleAddress()
@@ -5004,6 +5186,7 @@ extension ReceiverViewController {
                     do { try WiFiCredentials.forget(preset.ssid) }
                     catch { self.alert(CWL("删除失败"), CWL("无法删除保存的密码，请重试。")); return }
                     WiFiPresetStore.remove(preset.ssid)
+                    self.refreshInstrumentWiFiMonitor()
                     if self.ssidField.text == preset.ssid {
                         if let next = WiFiPresetStore.selected() { self.applyWiFiPreset(next) }
                         else {
@@ -5964,6 +6147,7 @@ extension ReceiverViewController {
         let enabled = debugModeSwitch.isOn
         LocalDiagnosticLog.isDebugModeEnabled = enabled
         if enabled {
+            log("恢复跟踪：诊断已启用，当前路径=" + String(describing: wifiPathMonitor.currentPath.status) + "，恢复开关=" + String(disconnectRecoverySwitch.isOn))
             log(CWL("调试模式已开启，正在保留更多诊断日志")) { [weak self] in
                 (self?.settingsNavigation?.topViewController as? SettingsPageController)?.refreshDetails()
             }
@@ -6038,46 +6222,286 @@ extension ReceiverViewController {
         ])
     }
 
-    @objc private func disconnectRecoveryChanged() {
-        UserDefaults.standard.set(disconnectRecoverySwitch.isOn, forKey: wifiRecoveryKey)
-        recoveredNetwork = nil
-        if disconnectRecoverySwitch.isOn, locationManager.authorizationStatus == .notDetermined {
-            locationManager.requestWhenInUseAuthorization()
+    private func startReachabilityNotifications() {
+        // Observe changes to local-link routing independently of the default route.
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("169.254.0.0")
+        let reference = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                SCNetworkReachabilityCreateWithAddress(nil, $0)
+            }
         }
-        checkWiFiRecovery(wifiPathMonitor.currentPath)
+        guard let reference else { log("Reachability：无法创建本地链路监听"); return }
+        let installed = SCNetworkReachabilitySetCallback(reference, { target, flags, _ in
+            NotificationCenter.default.post(name: .reachabilityChanged, object: target,
+                                            userInfo: ["flags": flags.rawValue])
+        }, nil)
+        guard installed, SCNetworkReachabilitySetDispatchQueue(reference, .main) else {
+            log("Reachability：本地链路监听注册失败")
+            return
+        }
+        localReachability = reference
+        NotificationCenter.default.addObserver(self, selector: #selector(handleNetworkStatusChangedEvent(sender:)),
+                                               name: .reachabilityChanged, object: reference)
+        log("Reachability：本地链路监听已注册")
     }
 
-    private func checkWiFiRecovery(_ path: Network.NWPath) {
-        wifiRecoveryTask?.cancel()
-        guard disconnectRecoverySwitch.isOn, path.status == .satisfied,
-              let preset = WiFiPresetStore.selected() else { recoveredNetwork = nil; return }
-        wifiRecoveryTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                let network = await NEHotspotNetwork.fetchCurrent()
-                guard let self, !Task.isCancelled, self.disconnectRecoverySwitch.isOn,
-                      WiFiPresetStore.selected()?.ssid == preset.ssid else { return }
-                if let network, network.ssid != preset.ssid { self.recoveredNetwork = nil; return }
-                if network == nil, [.denied, .restricted].contains(self.locationManager.authorizationStatus) { return }
-                if network != nil, let address = ReceiverConfiguration.wifiIPv4Address() {
-                    if let done = self.recoveredNetwork, done.ssid == preset.ssid, done.address == address { return }
-                    try? await Task.sleep(nanoseconds: 500_000_000)
-                    guard !Task.isCancelled else { return }
-                    let confirmed = await NEHotspotNetwork.fetchCurrent()
-                    guard !Task.isCancelled, self.disconnectRecoverySwitch.isOn,
-                          WiFiPresetStore.selected()?.ssid == preset.ssid else { return }
-                    guard confirmed?.ssid == preset.ssid, ReceiverConfiguration.wifiIPv4Address() == address else {
-                        self.recoveredNetwork = nil
-                        continue
+    @objc private func handleNetworkStatusChangedEvent(sender: Notification) {
+        let flags = sender.userInfo?["flags"] as? UInt32 ?? 0
+        // Reachability supplies flags; the unrestricted path supplies interface types.
+        let path = defaultPathMonitor.currentPath
+        let interfaceTypes: [Network.NWInterface.InterfaceType] = [.wifi, .cellular, .wiredEthernet, .loopback, .other]
+        let types = interfaceTypes.filter { path.usesInterfaceType($0) }
+        let names = types.map { String(describing: $0) }.joined(separator: ",")
+        log("reachabilityChanged：默认路径 InterfaceType=" + (names.isEmpty ? "none" : names)
+            + "，status=" + String(describing: path.status) + "，flags=" + String(flags))
+        checkWiFiRecovery(wifiPathMonitor.currentPath, reachabilityFlags: flags)
+    }
+
+    private func logWiFiPath(_ path: Network.NWPath) {
+        guard path.status == .satisfied else {
+            recordWiFiDiagnostic(path.status == .requiresConnection ? "等待建立连接" : "无可用 Wi-Fi 连接")
+            return
+        }
+        recordWiFiDiagnostic("已连接，IPv4=" + (ReceiverConfiguration.wifiIPv4Address() ?? "尚未取得"))
+    }
+
+    private func recordWiFiDiagnostic(_ message: String) {
+        guard message != lastWiFiDiagnostic else { return }
+        lastWiFiDiagnostic = message
+        log("Wi-Fi 状态：" + message)
+    }
+
+    @objc private func disconnectRecoveryChanged() {
+        UserDefaults.standard.set(disconnectRecoverySwitch.isOn, forKey: wifiRecoveryKey)
+        refreshInstrumentWiFiMonitor()
+    }
+
+    @objc private func instrumentWiFiJoinChanged() {
+        UserDefaults.standard.set(instrumentWiFiJoinSwitch.isOn, forKey: instrumentWiFiJoinKey)
+        refreshInstrumentWiFiMonitor()
+    }
+
+    private func endRecoverySession(reason: String) {
+        guard manuallyStartedSession else { return }
+        log("断联恢复：\(reason)，结束本次恢复，交回原有自动连接逻辑")
+        manuallyStartedSession = false
+        pendingRecoveryID = nil
+        recoverySessionID = nil
+        refreshInstrumentWiFiMonitor()
+    }
+
+    private func refreshInstrumentWiFiMonitor() {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        let preset = instrumentWiFiJoinSwitch.isOn ? WiFiPresetStore.selected() : nil
+        let monitor = outputMode.usesInstrumentWiFi && modeControl.selectedSegmentIndex == 1
+            && (preset != nil || automaticRecoveryEnabled)
+        if monitor == monitoringInstrumentWiFi, !monitor || preset == monitoredWiFiPreset { return }
+        instrumentWiFiTimer?.invalidate()
+        instrumentWiFiTimer = nil
+        instrumentWiFiJoinID = nil
+        monitoredWiFiPreset = nil
+        retryInstrumentJoinOnActivation = false
+        instrumentWiFiReference = nil
+        guard monitor else { return }
+        monitoredWiFiPreset = preset
+        instrumentWiFiReference = ReceiverConfiguration.wifiIPv4Address()
+        guard instrumentWiFiReference == nil else { return }
+        scheduleInstrumentWiFiChecks()
+        requestInstrumentWiFi()
+        #endif
+    }
+
+    private func scheduleInstrumentWiFiChecks() {
+        let timer = Timer(timeInterval: 10, repeats: true) { [weak self] _ in
+            self?.checkInstrumentWiFi(source: "仪表 Wi-Fi 地址监测", periodic: true)
+        }
+        instrumentWiFiTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func requestInstrumentWiFi() {
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        guard let preset = monitoredWiFiPreset, instrumentWiFiJoinID == nil else { return }
+        let ssid = preset.ssid
+        guard (1...32).contains(ssid.utf8.count) else {
+            log("仪表入网：缺少有效的仪表 Wi-Fi 名称，等待系统入网")
+            return
+        }
+        if let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+           let profile = try? Data(contentsOf: url),
+           CarLinkWiFiProvisioning.allowsHotspotConfiguration(profile: profile) == false {
+            log("仪表入网：签名描述文件未授予 Hotspot Configuration，等待系统入网")
+            return
+        }
+        let configuration: NEHotspotConfiguration
+        if preset.isOpen {
+            configuration = NEHotspotConfiguration(ssid: ssid)
+        } else {
+            let currentPassword = ssidField.text == ssid && activeWiFiForm == nil ? passwordField.text : nil
+            let password = currentPassword.flatMap { $0.isEmpty ? nil : $0 } ?? (try? WiFiCredentials.password(for: ssid))
+            guard let password, (8...63).contains(password.utf8.count) else {
+                retryInstrumentJoinOnActivation = !UIApplication.shared.isProtectedDataAvailable
+                log("仪表入网：仪表 Wi-Fi 密码不可用，等待系统入网")
+                return
+            }
+            configuration = NEHotspotConfiguration(ssid: ssid, passphrase: password, isWEP: false)
+        }
+        configuration.joinOnce = false
+        let id = UUID()
+        instrumentWiFiJoinID = id
+        retryInstrumentJoinOnActivation = false
+        log("仪表入网：请求 iOS 保存并加入当前仪表 Wi-Fi")
+        NEHotspotConfigurationManager.shared.apply(configuration) { [weak self] error in
+            DispatchQueue.main.async {
+                guard let self, self.instrumentWiFiJoinID == id else { return }
+                self.instrumentWiFiJoinID = nil
+                if let failure = error as NSError?,
+                   !(failure.domain == NEHotspotConfigurationErrorDomain && failure.code == NEHotspotConfigurationError.alreadyAssociated.rawValue) {
+                    if failure.domain == NEHotspotConfigurationErrorDomain,
+                       failure.code == NEHotspotConfigurationError.applicationIsNotInForeground.rawValue {
+                        self.retryInstrumentJoinOnActivation = true
+                        self.log("仪表入网：iOS 拒绝后台入网请求，错误码=\(failure.code)，继续监测 IPv4，回到前台时按需重试")
+                    } else {
+                        self.log("仪表入网：iOS 入网请求失败，错误码=\(failure.code)，继续监测 IPv4")
                     }
-                    self.recoveredNetwork = (preset.ssid, address)
-                    guard self.modeControl.selectedSegmentIndex == 1, !self.waitingForNetwork else { return }
-                    if self.running { self.receiver.recoverPausedOutput(localAddress: address) }
-                    else if self.identity != nil { self.toggleReceiver() }
+                } else {
+                    self.log("仪表入网：iOS 已接受入网请求或已经关联，检查 IPv4")
+                    if let address = ReceiverConfiguration.wifiIPv4Address(), self.instrumentRecoveryAddress == nil {
+                        self.instrumentWiFiReference = nil
+                        self.log("仪表入网：入网回调后地址网段变化，重新检查 \(address)")
+                    }
+                }
+                self.checkInstrumentWiFi(source: "iOS 入网回调")
+            }
+        }
+        #endif
+    }
+
+    private var instrumentRecoveryAddress: String? {
+        guard let address = ReceiverConfiguration.wifiIPv4Address() else { return nil }
+        if let previous = instrumentWiFiReference, previous != address,
+           !TailingDiscovery.isOnSameSubnet(localIP: address, peerIP: previous) { return nil }
+        return address
+    }
+
+    private func checkInstrumentWiFi(source: String, networkEvent: Bool = false, periodic: Bool = false) {
+        guard monitoringInstrumentWiFi else { return }
+        guard let address = instrumentRecoveryAddress else {
+            if instrumentWiFiTimer == nil {
+                scheduleInstrumentWiFiChecks()
+                log("仪表入网：地址丢失，立即尝试入网，之后每 10 秒检查一次")
+                requestInstrumentWiFi()
+            } else if periodic, monitoredWiFiPreset != nil, instrumentWiFiJoinID == nil {
+                log("仪表入网：仍未取得仪表 Wi-Fi 地址，重试入网")
+                requestInstrumentWiFi()
+            }
+            return
+        }
+        let rejoined = instrumentWiFiTimer != nil || address != instrumentWiFiReference
+        if let timer = instrumentWiFiTimer {
+            timer.invalidate()
+            instrumentWiFiTimer = nil
+            instrumentWiFiJoinID = nil
+            retryInstrumentJoinOnActivation = false
+            log("仪表入网：已取得 IPv4=\(address)，停止定时检测和入网重试")
+        }
+        instrumentWiFiReference = address
+        if automaticRecoveryEnabled && (rejoined || networkEvent) {
+            performDisconnectRecovery(source: source, automatic: true)
+        }
+    }
+
+    private func checkWiFiRecovery(_ path: Network.NWPath, callbackAt: Date? = nil, reachabilityFlags: UInt32? = nil) {
+        recoveryCheckNumber += 1
+        let source = reachabilityFlags.map { "reachabilityChanged flags=" + String($0) } ?? "NWPathMonitor"
+        let time = callbackAt.map { " 回调于 " + logClock.string(from: $0) } ?? ""
+        log("恢复跟踪 #" + String(recoveryCheckNumber) + " · " + source + time + "，路径=" + String(describing: path.status)
+            + "，IPv4=" + (ReceiverConfiguration.wifiIPv4Address() ?? "无") + "，恢复开关=" + String(disconnectRecoverySwitch.isOn))
+        if monitoringInstrumentWiFi {
+            checkInstrumentWiFi(source: source, networkEvent: true)
+        } else if automaticRecoveryEnabled {
+            performDisconnectRecovery(source: source, automatic: true)
+        }
+    }
+
+    func receiveRecoveryShortcut() {
+        log("收到断联恢复快捷指令")
+        performDisconnectRecovery(source: "快捷指令")
+    }
+
+    func performDisconnectRecovery(source: String = "外部调用", automatic: Bool = false) {
+        let id = UUID()
+        let request = "断联恢复 #\(id.uuidString.prefix(8))，来源=\(source)"
+        guard canRecoverSession else {
+            log("\(request)，当前无可恢复的手动启动会话，退出")
+            return
+        }
+        guard pendingRecoveryID == nil, !startingLocalReceiver, !waitingForNetwork else {
+            log("\(request)，拒绝重复请求，恢复中=\(pendingRecoveryID != nil)，启动中=\(startingLocalReceiver)，等待网络=\(waitingForNetwork)")
+            return
+        }
+        pendingRecoveryID = id
+        let scheduled = Date()
+        log("来源=\(source)，已安排 5000 ms 后检查，运行中=\(running)，IPv4=\(ReceiverConfiguration.wifiIPv4Address() ?? "无")")
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(5000)) { [weak self] in
+            guard let self, self.pendingRecoveryID == id else { return }
+            self.log("延迟结束，实际等待=\(Int(Date().timeIntervalSince(scheduled) * 1000)) ms，IPv4=\(ReceiverConfiguration.wifiIPv4Address() ?? "无")，运行中=\(self.running)")
+            if !self.canRecoverSession || (automatic && !self.disconnectRecoverySwitch.isOn) {
+                self.log("恢复条件已失效，取消本次恢复")
+                self.pendingRecoveryID = nil
+                return
+            }
+            if automatic && self.outputMode.usesInstrumentWiFi && self.instrumentRecoveryAddress == nil {
+                self.log("仪表 Wi-Fi 尚未就绪，等待地址恢复")
+                self.pendingRecoveryID = nil
+                self.checkInstrumentWiFi(source: source)
+                return
+            }
+            guard !self.startingLocalReceiver, !self.waitingForNetwork else {
+                self.log("已有启动流程，退出")
+                self.pendingRecoveryID = nil
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                guard let self, self.pendingRecoveryID == id else { return }
+                self.log("等待监听器退出确认已超过 5 秒")
+            }
+            let start = {
+                guard self.pendingRecoveryID == id else { return }
+                self.log("接收服务已确认停止，检查启动条件")
+                guard self.canRecoverSession, !self.running, !self.waitingForNetwork else {
+                    self.log("等待停止期间恢复条件已改变，退出")
+                    self.pendingRecoveryID = nil
                     return
                 }
-                if ReceiverConfiguration.wifiIPv4Address() == nil { self.recoveredNetwork = nil }
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                self.modeControl.selectedSegmentIndex = 1
+                self.modeChanged()
+                self.invalidateInstrumentScan()
+                self.log("已切换本机模式，直接启动 CarPlay")
+                self.pendingRecoveryID = nil
+                self.startSource = request
+                self.startReceiver(recoveryID: id)
+                if !self.running && !self.waitingForNetwork {
+                    self.keepAlive.stopAfterSession(minutes: self.keepAliveMinutes)
+                }
             }
+            if !self.running {
+                self.log("符合恢复条件，等待监听器退出确认")
+                self.receiver.afterListenerShutdown(start)
+                return
+            }
+            self.log("开始检查投屏状态")
+            let issue = self.localStartupID == nil ? "非本机会话" : self.receiver.projectionIssue()
+            guard let issue else {
+                self.log("CarPlay 投屏正常，退出")
+                self.pendingRecoveryID = nil
+                return
+            }
+            self.log("投屏异常：\(issue)，停止当前会话并等待监听器退出")
+            self.stop(preservingBackgroundAudio: true, source: request + " 重启", completion: start)
         }
     }
 
@@ -6085,7 +6509,7 @@ extension ReceiverViewController {
         let keepAliveSection = SettingsSection(CWL("保活时间（实验）"), footer: CWL("默认 0 分钟，CarPlay 结束时立即停止后台保活。输入要延长的分钟数（正整数），收起键盘后保存。"), [
             .field(CWL("CarPlay 终止后保活时间"), icon: ("clock.fill", .systemBlue), keepAliveMinutesField)
         ])
-        let recoverySection = SettingsSection(footer: CWL("重新连上所选预设 Wi-Fi 并取得 IPv4 地址 0.5 秒后，启动已停止的 CarPlay 或恢复已退出的仪表输出。正在连接或投屏时保持当前状态。"), [
+        let recoverySection = SettingsSection(CWL("断联恢复（实验）"), footer: CWL("非人为断开后，重新连接仪表 Wi-Fi 并获取到 IP 地址时，App 会自动恢复连接。断开后可自动恢复的时间取决于 App 的后台保活时长。开启此功能后，无需开启“检测到仪表后自动启动”。"), [
             .control(CWL("断联恢复"), icon: ("arrow.clockwise.circle.fill", .systemGreen), disconnectRecoverySwitch)
         ])
         var sections = [instrumentAutoStartSection(control: instrumentAutoStartSwitch), recoverySection, keepAliveSection, SettingsSection(CWL("实验性功能"), footer: CWL("检查这台 iPhone 是否允许 App 发布本机 iAP2 配件端点（本机 CarPlay 的前提）。CarPlay 运行中不能测试。"), [
@@ -6093,6 +6517,12 @@ extension ReceiverViewController {
                 self.testSameDeviceTransport()
             }
         ])]
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        let joinSection = SettingsSection(CWL("仪表 Wi-Fi 自动连接（实验）"), footer: CWL("默认开启。使用本机仪表模式时，App 会请求 iOS 加入当前选中的 Wi-Fi 预设。停止 CarPlay 或保活到期后，App 运行时仍会尝试连接。首次加入可能需要确认，锁屏或后台连接由 iOS 决定。"), [
+            .control(CWL("主动加入仪表 Wi-Fi（iOS）"), icon: ("wifi", .systemBlue), instrumentWiFiJoinSwitch)
+        ])
+        sections.insert(joinSection, at: 0)
+        #endif
         if UIDevice.current.userInterfaceIdiom == .pad {
             sections.append(SettingsSection(CWL("iPad 模式"), footer: CWL("接收其他 iPhone 的 CarPlay，或把这台设备的 CarPlay 投送到另一台 iPad。"), [.view(modeControl)]))
             if modeControl.selectedSegmentIndex == 0 {
