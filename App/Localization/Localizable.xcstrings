@@ -10792,111 +10792,6 @@
         }
       }
     },
-    "仪表 Wi-Fi 监测（实验）": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "仪表 Wi-Fi 监测（实验）"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Instrument Wi-Fi Monitoring (Experimental)"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Monitoraggio Wi-Fi del quadro (sperimentale)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "メーターWi-Fi監視（実験的機能）"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "儀表 Wi-Fi 監測（實驗）"
-          }
-        }
-      }
-    },
-    "监测仪表 Wi-Fi（iOS）": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "监测仪表 Wi-Fi（iOS）"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Monitor Instrument Wi-Fi (iOS)"
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Monitora Wi-Fi del quadro (iOS)"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "メーターWi-Fiを監視（iOS）"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "監測儀表 Wi-Fi（iOS）"
-          }
-        }
-      }
-    },
-    "默认开启。选中仪表预设后，断开期间每 10 秒检查一次 Wi-Fi 地址。请在 iOS 设置中为仪表 Wi-Fi 开启“自动加入”。": {
-      "extractionState": "manual",
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "默认开启。选中仪表预设后，断开期间每 10 秒检查一次 Wi-Fi 地址。请在 iOS 设置中为仪表 Wi-Fi 开启“自动加入”。"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "On by default. With a preset selected, checks the Wi-Fi address every 10 seconds while disconnected. Enable Auto-Join for the instrument network in iOS Settings."
-          }
-        },
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Attivo per impostazione predefinita. Con un profilo selezionato, controlla ogni 10 secondi se la rete Wi-Fi ha un indirizzo durante la disconnessione. Attiva Accesso automatico per la rete del quadro nelle impostazioni di iOS."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "初期設定はオンです。プリセットを選択すると、切断中は10秒ごとにWi-Fiアドレスを確認します。iOSの設定でメーターのWi-Fiの自動接続をオンにしてください。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "預設開啟。選取儀表預設後，斷線期間每 10 秒檢查一次 Wi-Fi 位址。請在 iOS 設定中為儀表 Wi-Fi 開啟「自動加入」。"
-          }
-        }
-      }
-    },
     "仪表自动启动（实验）": {
       "localizations": {
         "en": {
@@ -49236,37 +49131,37 @@
         }
       }
     },
-    "非人为断开后，重新连接仪表 Wi-Fi 并获取到 IP 地址时，App 会自动恢复连接。断开后可自动恢复的时间取决于 App 的后台保活时长。": {
+    "非人为断开后，重新连接仪表 Wi-Fi 并获取到 IP 地址时，App 会自动恢复连接。断开后可自动恢复的时间取决于 App 的后台保活时长。本功能和快捷指令中的断联恢复只需要开启一个即可，不用重复开启。": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "非人为断开后，重新连接仪表 Wi-Fi 并获取到 IP 地址时，App 会自动恢复连接。断开后可自动恢复的时间取决于 App 的后台保活时长。"
+            "value": "非人为断开后，重新连接仪表 Wi-Fi 并获取到 IP 地址时，App 会自动恢复连接。断开后可自动恢复的时间取决于 App 的后台保活时长。本功能和快捷指令中的断联恢复只需要开启一个即可，不用重复开启。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "若連線並非手動中斷，重新連上儀表 Wi-Fi 並取得 IP 位址後，App 會自動恢復連線。斷線後可自動恢復的時間取決於 App 的背景保活時間。開啟此功能後，無需開啟「檢測到儀表後自動啟動」。"
+            "value": "若連線並非手動中斷，重新連上儀表 Wi-Fi 並取得 IP 位址後，App 會自動恢復連線。斷線後可自動恢復的時間取決於 App 的背景保活時間。本功能與捷徑中的斷聯恢復只需開啟一個，不必重複開啟。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "After an unexpected disconnect, the app restores the connection when the phone rejoins the instrument Wi-Fi and obtains an IP address. How long recovery remains available depends on the app’s background keep-alive time. This feature can be used without enabling automatic startup when the instrument is detected."
+            "value": "After an unexpected disconnect, the app restores the connection when the phone rejoins the instrument Wi-Fi and obtains an IP address. How long recovery remains available depends on the app’s background keep-alive time. Enable either this feature or the Disconnect Recovery shortcut, not both."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Dopo una disconnessione involontaria, l’app ripristina il collegamento quando il telefono si riconnette al Wi-Fi del quadro strumenti e ottiene un indirizzo IP. Il tempo disponibile per il ripristino dipende dalla durata della funzione di mantenimento in background. Con questa funzione non è necessario attivare l’avvio automatico quando viene rilevato il quadro."
+            "value": "Dopo una disconnessione involontaria, l’app ripristina il collegamento quando il telefono si riconnette al Wi-Fi del quadro e ottiene un indirizzo IP. Il tempo disponibile dipende dalla durata del mantenimento in background. Attiva questa funzione oppure il comando rapido di ripristino dalla disconnessione, senza abilitarli entrambi."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "手動操作以外で切断された場合、メーターのWi-Fiに再接続してIPアドレスを取得すると、アプリが接続を自動で復旧します。切断後に自動復旧できる時間は、アプリのバックグラウンド維持時間によって決まります。この機能を有効にすると、メーター検出時の自動起動を有効にする必要はありません。"
+            "value": "手動操作以外で切断された場合、メーターのWi-Fiに再接続してIPアドレスを取得すると、アプリが接続を自動で復旧します。切断後に自動復旧できる時間は、アプリのバックグラウンド維持時間によって決まります。この機能またはショートカットの「切断復旧」のどちらか一方だけを有効にし、両方を有効にする必要はありません。"
           }
         }
       }
