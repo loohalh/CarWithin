@@ -10792,107 +10792,107 @@
         }
       }
     },
-    "仪表 Wi-Fi 自动连接（实验）": {
+    "仪表 Wi-Fi 监测（实验）": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "仪表 Wi-Fi 自动连接（实验）"
+            "value": "仪表 Wi-Fi 监测（实验）"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Automatic Instrument Wi-Fi Connection (Experimental)"
+            "value": "Instrument Wi-Fi Monitoring (Experimental)"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Connessione Wi-Fi automatica al quadro strumenti (sperimentale)"
+            "value": "Monitoraggio Wi-Fi del quadro (sperimentale)"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "メーターのWi-Fiに自動接続（実験的機能）"
+            "value": "メーターWi-Fi監視（実験的機能）"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "儀表 Wi-Fi 自動連線（實驗）"
+            "value": "儀表 Wi-Fi 監測（實驗）"
           }
         }
       }
     },
-    "主动加入仪表 Wi-Fi（iOS）": {
+    "监测仪表 Wi-Fi（iOS）": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "主动加入仪表 Wi-Fi（iOS）"
+            "value": "监测仪表 Wi-Fi（iOS）"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Auto-Join Instrument Wi-Fi (iOS)"
+            "value": "Monitor Instrument Wi-Fi (iOS)"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Connessione Wi-Fi automatica al quadro (iOS)"
+            "value": "Monitora Wi-Fi del quadro (iOS)"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "メーターのWi-Fiに自動接続（iOS）"
+            "value": "メーターWi-Fiを監視（iOS）"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "自動加入儀表 Wi-Fi（iOS）"
+            "value": "監測儀表 Wi-Fi（iOS）"
           }
         }
       }
     },
-    "默认开启。使用本机仪表模式时，App 会请求 iOS 加入当前选中的 Wi-Fi 预设。停止 CarPlay 或保活到期后，App 运行时仍会尝试连接。首次加入可能需要确认，锁屏或后台连接由 iOS 决定。": {
+    "默认开启。选中仪表预设后，断开期间每 10 秒检查一次 Wi-Fi 地址。请在 iOS 设置中为仪表 Wi-Fi 开启“自动加入”。": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "默认开启。使用本机仪表模式时，App 会请求 iOS 加入当前选中的 Wi-Fi 预设。停止 CarPlay 或保活到期后，App 运行时仍会尝试连接。首次加入可能需要确认，锁屏或后台连接由 iOS 决定。"
+            "value": "默认开启。选中仪表预设后，断开期间每 10 秒检查一次 Wi-Fi 地址。请在 iOS 设置中为仪表 Wi-Fi 开启“自动加入”。"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "On by default. In local instrument mode, the app asks iOS to join the selected Wi-Fi preset. While running, the app keeps trying even after CarPlay stops or keep-alive expires. iOS may ask for confirmation the first time and controls whether it can join while locked or in the background."
+            "value": "On by default. With a preset selected, checks the Wi-Fi address every 10 seconds while disconnected. Enable Auto-Join for the instrument network in iOS Settings."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Attiva per impostazione predefinita. In modalità quadro strumenti locale, l’app chiede a iOS di connettersi alla rete Wi-Fi preselezionata. Finché è in esecuzione, continua a provare anche dopo l’arresto di CarPlay o la fine del periodo di attività in background. Al primo accesso può servire una conferma. iOS gestisce la connessione a schermo bloccato o in background."
+            "value": "Attivo per impostazione predefinita. Con un profilo selezionato, controlla ogni 10 secondi se la rete Wi-Fi ha un indirizzo durante la disconnessione. Attiva Accesso automatico per la rete del quadro nelle impostazioni di iOS."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "初期設定はオンです。本機のメーターモードでは、選択したWi-Fiプリセットへの接続をiOSに要求します。CarPlayの停止後やバックグラウンド維持時間の終了後も、アプリの実行中は接続を試みます。初回は確認が必要な場合があります。ロック中やバックグラウンドでの接続可否はiOSが判断します。"
+            "value": "初期設定はオンです。プリセットを選択すると、切断中は10秒ごとにWi-Fiアドレスを確認します。iOSの設定でメーターのWi-Fiの自動接続をオンにしてください。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "預設開啟。使用本機儀表模式時，App 會請求 iOS 加入目前選取的 Wi-Fi 預設網路。停止 CarPlay 或保活到期後，App 執行時仍會嘗試連線。首次加入可能需要確認，鎖定螢幕或在背景時能否連線由 iOS 決定。"
+            "value": "預設開啟。選取儀表預設後，斷線期間每 10 秒檢查一次 Wi-Fi 位址。請在 iOS 設定中為儀表 Wi-Fi 開啟「自動加入」。"
           }
         }
       }
@@ -49236,13 +49236,13 @@
         }
       }
     },
-    "非人为断开后，重新连接仪表 Wi-Fi 并获取到 IP 地址时，App 会自动恢复连接。断开后可自动恢复的时间取决于 App 的后台保活时长。开启此功能后，无需开启“检测到仪表后自动启动”。": {
+    "非人为断开后，重新连接仪表 Wi-Fi 并获取到 IP 地址时，App 会自动恢复连接。断开后可自动恢复的时间取决于 App 的后台保活时长。": {
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "非人为断开后，重新连接仪表 Wi-Fi 并获取到 IP 地址时，App 会自动恢复连接。断开后可自动恢复的时间取决于 App 的后台保活时长。开启此功能后，无需开启“检测到仪表后自动启动”。"
+            "value": "非人为断开后，重新连接仪表 Wi-Fi 并获取到 IP 地址时，App 会自动恢复连接。断开后可自动恢复的时间取决于 App 的后台保活时长。"
           }
         },
         "zh-Hant": {
