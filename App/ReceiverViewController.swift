@@ -193,9 +193,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var recoveryCheckNumber = 0
     private var pendingRecoveryID: UUID?
     private var recoverySession = DisconnectRecoverySession()
-    private var powerRestoredAfterStop = false
-    private var powerStopGeneration = UUID()
-    private var powerProbeInFlight = false
     private var startingRecovery: Bool { startingLocalReceiver && recoverySessionID != nil }
     private var canRecoverSession: Bool {
         recoverySession.started && !keepAlive.delayExpired
@@ -2942,8 +2939,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             pendingRecoveryID = nil
             instrumentWiFiSSIDCheckID = nil
             if recoverySession.waitingAfterPowerStop { stopPowerObservation() }
-            powerRestoredAfterStop = false
-            powerStopGeneration = UUID()
             recoverySession.manualStart()
             if keepAliveSwitch.isOn { keepAlive.start() }
         }
@@ -4150,8 +4145,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         } else {
             let resume = recoverySession.waitingAfterPowerStop
             recoverySession.clearPowerStop()
-            powerStopGeneration = UUID()
-            powerRestoredAfterStop = false
             stopPowerObservation()
             if resume { checkInstrumentWiFi(source: "关闭断电停止") }
         }
@@ -4190,10 +4183,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         powerStop = nil
         if recoverySession.waitingAfterPowerStop {
             if powered == true {
-                powerRestoredAfterStop = true
+                recoverySession.clearPowerStop()
+                stopPowerObservation()
                 checkInstrumentWiFi(source: "随车供电恢复")
-            } else if powered == false {
-                powerRestoredAfterStop = false
             }
             return
         }
@@ -4203,9 +4195,6 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if remaining == 0 {
             log("手机断电 \(delay) 秒，停止仪表投屏")
             recoverySession.powerStopped(address: instrumentRecoveryAddress)
-            powerRestoredAfterStop = false
-            powerStopGeneration = UUID()
-            powerProbeInFlight = false
             instrumentPower = InstrumentPowerPolicy()
             stop(source: "随车断电停止")
             if recoverySession.waitingAfterPowerStop {
@@ -7121,8 +7110,6 @@ extension ReceiverViewController {
         log("断联恢复：\(reason)，结束本次恢复，交回原有自动连接逻辑")
         if recoverySession.waitingAfterPowerStop { stopPowerObservation() }
         recoverySession = DisconnectRecoverySession()
-        powerStopGeneration = UUID()
-        powerRestoredAfterStop = false
         pendingRecoveryID = nil
         recoverySessionID = nil
         refreshInstrumentWiFiMonitor()
@@ -7185,33 +7172,11 @@ extension ReceiverViewController {
         let current = instrumentRecoveryAddress
         let afterPowerStop = recoverySession.waitingAfterPowerStop
         if afterPowerStop, recoverySession.accepts(address: current) {
-            powerStopGeneration = UUID()
-            powerRestoredAfterStop = false
             stopPowerObservation()
         }
         guard let address = current, !recoverySession.waitingAfterPowerStop else {
             instrumentWiFiReference = nil
             instrumentWiFiSSIDCheckID = nil
-            if let address = current, powerRestoredAfterStop, !powerProbeInFlight,
-               let endpoint = instrumentAutoStartEndpoint() {
-                let generation = powerStopGeneration
-                powerProbeInFlight = true
-                DispatchQueue.global(qos: .utility).async { [weak self] in
-                    let reachable = Self.verifyInstrument(endpoint)
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self, self.powerStopGeneration == generation else { return }
-                        self.powerProbeInFlight = false
-                        guard reachable, self.recoverySession.waitingAfterPowerStop,
-                              self.powerRestoredAfterStop, self.instrumentRecoveryAddress == address else { return }
-                        self.log("随车供电恢复：仪表已应答，恢复断联监测")
-                        self.recoverySession.clearPowerStop()
-                        self.powerStopGeneration = UUID()
-                        self.powerRestoredAfterStop = false
-                        self.stopPowerObservation()
-                        self.checkInstrumentWiFi(source: "供电后仪表应答")
-                    }
-                }
-            }
             if instrumentWiFiTimer == nil {
                 scheduleInstrumentWiFiChecks()
                 log("仪表入网：等待重新入网，每 10 秒检查 IPv4")
