@@ -204,6 +204,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var lastLocalAddress: String?
     private var startSource = "未知"
     private var recoverySessionID: UUID?
+    private var recoveryResultPendingID: UUID?
     private var instrumentWiFiTimer: Timer?
     private var monitoringInstrumentWiFi: Bool {
         instrumentWiFiReference != nil || instrumentWiFiTimer != nil
@@ -1801,6 +1802,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         sameDevice.onStartupDeadline = { [weak self] in
             guard let self else { return }
             self.log("CarPlay 启动阶段超时：iAP2 已连接但 45 秒未收到视频，来源=\(self.startSource)")
+            if let id = self.recoverySessionID {
+                self.finishRecoveryResult(id, success: false, reason: "45 秒未收到视频")
+            }
             self.startingLocalReceiver = false
         }
         sameDevice.onLog = { [weak self] in self?.log($0) }
@@ -2937,6 +2941,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 return
             }
             pendingRecoveryID = nil
+            if let id = recoveryResultPendingID { finishRecoveryResult(id, success: false, reason: "用户手动启动") }
             instrumentWiFiSSIDCheckID = nil
             if recoverySession.waitingAfterPowerStop { stopPowerObservation() }
             recoverySession.manualStart()
@@ -2970,6 +2975,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         defer {
             if forRecovery && !running {
                 log("恢复启动提前退出，接收服务未启动")
+                if let recoveryID { finishRecoveryResult(recoveryID, success: false, reason: "接收服务未启动") }
                 recoverySessionID = nil
             }
         }
@@ -3234,6 +3240,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
             receiver.onProjectionVideoReady = { [weak self] in
                 guard let self, self.running, self.localStartupID == startupID else { return }
+                if let recoveryID {
+                    self.finishRecoveryResult(recoveryID, success: true, reason: "收到视频首帧")
+                    self.recoverySessionID = nil
+                }
                 let elapsed = Int((ProcessInfo.processInfo.systemUptime - startupAt) * 1000)
                 self.startingLocalReceiver = false
                 if self.outputMode.usesInstrumentWiFi {
@@ -3569,6 +3579,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                       preservingProjectionActivity: Bool = false, allowInstrumentAutoRestart: Bool = false, userInitiated: Bool = false, source: String = "未标注", completion: (() -> Void)? = nil) {
         log("CarPlay 停止请求：来源=\(source)，运行中=\(running)，等待网络=\(waitingForNetwork)，启动来源=\(startSource)，ID=\(localStartupID?.uuidString ?? "无")")
         if userInitiated { endRecoverySession(reason: "用户点击停止按钮") }
+        if let id = recoveryResultPendingID, completion == nil || recoverySessionID == id {
+            finishRecoveryResult(id, success: false, reason: "CarPlay 已停止：\(source)")
+        }
         startingLocalReceiver = false
         instrumentWiFiSSIDCheckID = nil
         if completion == nil, pendingRecoveryID != nil {
@@ -4322,9 +4335,42 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         return "App状态=\(state)，活跃=\(app.applicationState == .active)，解锁状态推测=\(unlockEstimate)，受保护数据可用=\(dataAvailable)"
     }
 
-    private func log(_ text: String, completion: (() -> Void)?) {
+    private var recoveryStatusSnapshot: String {
+        let wifi = "Wi-Fi=\(wifiPathMonitor.currentPath.status)，IPv4=\(ReceiverConfiguration.wifiIPv4Address() ?? "无")"
+        let carPlay: String
+        if running {
+            if let issue = receiver.projectionIssue() { carPlay = "已启动，投屏异常（\(issue)）" }
+            else { carPlay = "已启动，投屏正常" }
+        } else {
+            carPlay = waitingForNetwork ? "等待网络" : "已停止"
+        }
+        return "\(diagnosticState)，\(wifi)，CarPlay状态=\(carPlay)"
+    }
+
+    private func logRecoverySummary(_ event: String) {
+        log("\(event) | \(recoveryStatusSnapshot)", completion: nil, recoverySummary: true)
+    }
+
+    private func finishRecoveryResult(_ id: UUID, success: Bool, reason: String) {
+        guard recoveryResultPendingID == id else { return }
+        logRecoverySummary("断联恢复结果 #\(id.uuidString.prefix(8))：\(success ? "成功" : "失败")，\(reason)")
+        recoveryResultPendingID = nil
+    }
+
+    private func log(_ text: String, completion: (() -> Void)?, recoverySummary: Bool = false) {
+        if !LocalDiagnosticLog.isDebugModeEnabled && !recoverySummary &&
+            (pendingRecoveryID != nil || recoverySessionID != nil || recoveryResultPendingID != nil ||
+             text.hasPrefix("断联恢复") || text.hasPrefix("恢复跟踪") ||
+             text.hasPrefix("收到断联恢复") || text.hasPrefix("Wi-Fi Information") ||
+             text.hasPrefix("Current SSID") ||
+             (automaticRecoveryEnabled && text.hasPrefix("仪表入网"))) {
+            if let completion { DispatchQueue.main.async(execute: completion) }
+            return
+        }
         let message: String
-        if let id = pendingRecoveryID ?? recoverySessionID {
+        if recoverySummary {
+            message = text
+        } else if let id = pendingRecoveryID ?? recoverySessionID {
             message = "[断联恢复 \(id.uuidString.prefix(8))] \(text) | \(diagnosticState)"
         } else if text.hasPrefix("仪表入网") || text.hasPrefix("受保护数据") || text.hasPrefix("恢复跟踪") || text.hasPrefix("收到断联恢复")
                     || text.hasPrefix("断联恢复") || text.hasPrefix("CarPlay 启动") || text.hasPrefix("CarPlay 停止") {
@@ -7102,12 +7148,14 @@ extension ReceiverViewController {
 
     @objc private func disconnectRecoveryChanged() {
         UserDefaults.standard.set(disconnectRecoverySwitch.isOn, forKey: wifiRecoveryKey)
+        logRecoverySummary("断联恢复模式\(disconnectRecoverySwitch.isOn ? "开启" : "关闭")")
         refreshInstrumentWiFiMonitor()
     }
 
     private func endRecoverySession(reason: String) {
         guard recoverySession.started else { return }
         log("断联恢复：\(reason)，结束本次恢复，交回原有自动连接逻辑")
+        if let id = recoveryResultPendingID { finishRecoveryResult(id, success: false, reason: reason) }
         if recoverySession.waitingAfterPowerStop { stopPowerObservation() }
         recoverySession = DisconnectRecoverySession()
         pendingRecoveryID = nil
@@ -7277,6 +7325,11 @@ extension ReceiverViewController {
             return
         }
         pendingRecoveryID = id
+        recoveryResultPendingID = id
+        logRecoverySummary("断联恢复触发 #\(id.uuidString.prefix(8))，来源=\(source)")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
+            self?.finishRecoveryResult(id, success: false, reason: "60 秒内未确认恢复成功")
+        }
         let scheduled = Date()
         log("来源=\(source)，已安排 5000 ms 后检查，运行中=\(running)，IPv4=\(ReceiverConfiguration.wifiIPv4Address() ?? "无")")
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(5000)) { [weak self] in
@@ -7284,17 +7337,20 @@ extension ReceiverViewController {
             self.log("延迟结束，实际等待=\(Int(Date().timeIntervalSince(scheduled) * 1000)) ms，IPv4=\(ReceiverConfiguration.wifiIPv4Address() ?? "无")，运行中=\(self.running)")
             if !self.canRecoverSession || (automatic && !self.disconnectRecoverySwitch.isOn) {
                 self.log("恢复条件已失效，取消本次恢复")
+                self.finishRecoveryResult(id, success: false, reason: "恢复条件已失效")
                 self.pendingRecoveryID = nil
                 return
             }
             if automatic && self.outputMode.usesInstrumentWiFi && self.instrumentRecoveryAddress == nil {
                 self.log("仪表 Wi-Fi 尚未就绪，等待地址恢复")
+                self.finishRecoveryResult(id, success: false, reason: "仪表 Wi-Fi 尚未就绪")
                 self.pendingRecoveryID = nil
                 self.checkInstrumentWiFi(source: source)
                 return
             }
             guard !self.startingRecovery else {
                 self.log("已有断联恢复启动流程，退出")
+                self.finishRecoveryResult(id, success: false, reason: "已有断联恢复启动流程")
                 self.pendingRecoveryID = nil
                 return
             }
@@ -7316,6 +7372,7 @@ extension ReceiverViewController {
                 self.log("接收服务已确认停止，检查启动条件")
                 guard self.canRecoverSession, !self.running, !automatic || self.disconnectRecoverySwitch.isOn else {
                     self.log("等待停止期间恢复条件已改变，退出")
+                    self.finishRecoveryResult(id, success: false, reason: "等待停止期间恢复条件已改变")
                     self.pendingRecoveryID = nil
                     if !self.running && !self.waitingForNetwork {
                         self.endProjectionActivity()
@@ -7344,6 +7401,7 @@ extension ReceiverViewController {
             let issue = self.localStartupID == nil ? "非本机会话" : self.receiver.projectionIssue()
             guard let issue else {
                 self.log("CarPlay 投屏正常，退出")
+                self.finishRecoveryResult(id, success: true, reason: "CarPlay 已正常投屏")
                 self.pendingRecoveryID = nil
                 return
             }
@@ -7375,10 +7433,10 @@ extension ReceiverViewController {
     private func disconnectRecoveryPage() -> SettingsPageController {
         page(CWL("断联恢复")) { [unowned self] in
             [
-                SettingsSection(CWL("断联恢复（实验）"), footer: CWL("非人为断开后，重新连接仪表 Wi-Fi 并获取到 IP 地址时，App 会自动恢复连接。断开后可自动恢复的时间取决于 App 的后台保活时长。本功能和快捷指令中的断联恢复只需要开启一个即可，不用重复开启。"), [
+                SettingsSection(CWL("断联恢复"), footer: CWL("非人为断开后，重新连接仪表 Wi-Fi 并获取到 IP 地址时，App 会自动恢复连接，建议手机设置自动加入车机 Wi-Fi。断开后可自动恢复的时间取决于 App 的后台保活时长。本功能和快捷指令中的断联恢复只需要开启一个即可，不用重复开启。"), [
                     .control(CWL("断联恢复"), icon: ("arrow.clockwise.circle.fill", .systemGreen), self.disconnectRecoverySwitch)
                 ]),
-                SettingsSection(CWL("保活时间（实验）"), footer: CWL("默认 0 分钟，CarPlay 结束时立即停止后台保活。输入要延长的分钟数（正整数），收起键盘后保存。"), [
+                SettingsSection(CWL("保活时间"), footer: CWL("默认 0 分钟，CarPlay 结束时立即停止后台保活。输入要延长的分钟数（正整数），收起键盘后保存。"), [
                     .field(CWL("CarPlay 终止后保活时间"), icon: ("clock.fill", .systemBlue), self.keepAliveMinutesField)
                 ])
             ]
