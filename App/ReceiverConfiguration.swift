@@ -78,6 +78,13 @@ struct ReceiverConfiguration {
     var widthPhysicalMM = CarPlayInfo.defaultWidthPhysicalMM
     /// Where CarPlay draws inside the width×height frame; the rest stays black.
     var viewArea = DisplayViewArea.full
+    var projectionStyle = ProjectionStyle.carPlay
+    var dashboardDivisor = 3
+    var dashboardLayout: DashboardLayout {
+        let r = viewArea.rect(width: width, height: height)
+        return DashboardLayout(area: CGRect(x: r.x, y: r.y, width: r.width, height: r.height),
+                               style: projectionStyle, divisor: dashboardDivisor)
+    }
     var browserPerformance: BrowserPerformance = .auto
     var showTouches = false
     /// 仪表触屏回传触控到 CarPlay（PXC 媒体通道 cmdType 32）。
@@ -87,7 +94,7 @@ struct ReceiverConfiguration {
     var oemIconLabel = "CarWithin"
 
     /// Choices for "CarPlay 图标大小", as declared screen widths (OpenXPlay offers the same four).
-    static let iconSizes: [(title: String, widthMM: Int)] = [(CWL("大"), 125), (CWL("默认"), 200), (CWL("较小"), 250), (CWL("最小"), 300)]
+    static let iconSizes: [(title: String, widthMM: Int)] = [(CWL("大"), 125), (CWL("默认"), 200), (CWL("较小"), 250), (CWL("最小"), 300), (CWL("超大（实验）"), 100)]
 
     /// CarPlay day/night appearance. Raw values are persisted.
     enum Appearance: Int, CaseIterable {

@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
-  "revision": 2026121801,
-  "updated_at": "2026-12-18",
+  "revision": 2026123101,
+  "updated_at": "2026-12-31",
   "supporters": [
     {
       "id": "s0001",
@@ -1532,6 +1532,231 @@
       "id": "s0375",
       "name": "¿",
       "color": "blue"
+    },
+    {
+      "id": "s0376",
+      "name": "*斌",
+      "color": "gold"
+    },
+    {
+      "id": "s0377",
+      "name": "**文",
+      "color": "blue"
+    },
+    {
+      "id": "s0378",
+      "name": "**军",
+      "color": "standard"
+    },
+    {
+      "id": "s0379",
+      "name": "**旭",
+      "color": "standard"
+    },
+    {
+      "id": "s0380",
+      "name": "**增",
+      "color": "standard"
+    },
+    {
+      "id": "s0381",
+      "name": "**泽",
+      "color": "standard"
+    },
+    {
+      "id": "s0382",
+      "name": "**杰",
+      "color": "standard"
+    },
+    {
+      "id": "s0383",
+      "name": "*楷",
+      "color": "green"
+    },
+    {
+      "id": "s0384",
+      "name": "**先",
+      "color": "green"
+    },
+    {
+      "id": "s0385",
+      "name": "*波",
+      "color": "blue"
+    },
+    {
+      "id": "s0386",
+      "name": "**岩",
+      "color": "standard"
+    },
+    {
+      "id": "s0387",
+      "name": "鳴瀬しろは",
+      "color": "green"
+    },
+    {
+      "id": "s0388",
+      "name": "钟伟良",
+      "color": "gold"
+    },
+    {
+      "id": "s0389",
+      "name": "cizl",
+      "color": "standard"
+    },
+    {
+      "id": "s0390",
+      "name": "Kaze",
+      "color": "green"
+    },
+    {
+      "id": "s0391",
+      "name": "Li",
+      "color": "blue"
+    },
+    {
+      "id": "s0392",
+      "name": "÷",
+      "color": "green"
+    },
+    {
+      "id": "s0393",
+      "name": "**兴",
+      "color": "standard"
+    },
+    {
+      "id": "s0394",
+      "name": "**雨",
+      "color": "standard"
+    },
+    {
+      "id": "s0396",
+      "name": "**恺",
+      "color": "green"
+    },
+    {
+      "id": "s0397",
+      "name": "*鹏",
+      "color": "purple"
+    },
+    {
+      "id": "s0398",
+      "name": "*洋",
+      "color": "gold"
+    },
+    {
+      "id": "s0399",
+      "name": "**苒",
+      "color": "blue"
+    },
+    {
+      "id": "s0402",
+      "name": "ぬぬ🌴",
+      "color": "green"
+    },
+    {
+      "id": "s0403",
+      "name": "辉.",
+      "color": "green"
+    },
+    {
+      "id": "s0404",
+      "name": "**烽",
+      "color": "gold"
+    },
+    {
+      "id": "s0405",
+      "name": "*宇",
+      "color": "standard"
+    },
+    {
+      "id": "s0406",
+      "name": "**晖",
+      "color": "gold"
+    },
+    {
+      "id": "s0407",
+      "name": "*辉",
+      "color": "green"
+    },
+    {
+      "id": "s0408",
+      "name": "**涛",
+      "color": "standard"
+    },
+    {
+      "id": "s0409",
+      "name": "**涛",
+      "color": "standard"
+    },
+    {
+      "id": "s0414",
+      "name": "习惯疼爱你",
+      "color": "gold"
+    },
+    {
+      "id": "s0415",
+      "name": "loohalh",
+      "color": "gold"
+    },
+    {
+      "id": "s0416",
+      "name": "奇男子",
+      "color": "green"
+    },
+    {
+      "id": "s0417",
+      "name": "我是渔夫啊",
+      "color": "purple"
+    },
+    {
+      "id": "s0418",
+      "name": "喜欢网瘾大的阿姨",
+      "color": "blue"
+    },
+    {
+      "id": "s0420",
+      "name": "**嘉",
+      "color": "standard"
+    },
+    {
+      "id": "s0421",
+      "name": "**芝",
+      "color": "green"
+    },
+    {
+      "id": "s0423",
+      "name": "**健",
+      "color": "standard"
+    },
+    {
+      "id": "s0427",
+      "name": "**晖",
+      "color": "blue"
+    },
+    {
+      "id": "s0428",
+      "name": "*坡",
+      "color": "standard"
+    },
+    {
+      "id": "s0429",
+      "name": "**聪",
+      "color": "standard"
+    },
+    {
+      "id": "s0430",
+      "name": "*灏",
+      "color": "blue"
+    },
+    {
+      "id": "s0431",
+      "name": "Light",
+      "color": "standard"
+    },
+    {
+      "id": "s0432",
+      "name": "小牛 金箭（可分期）",
+      "color": "gold"
     }
   ],
   "contributors": [
@@ -1560,12 +1785,13 @@
       "github": "SDDW007"
     }
   ],
-  "updated_through": "2026-12-18T08:48:00+08:00",
+  "updated_through": "2026-12-31T14:57:00+08:00",
   "ember_supporter_ids": [
     "s0173",
     "s0200",
     "s0291",
     "s0295",
-    "s0299"
+    "s0299",
+    "s0432"
   ]
 }

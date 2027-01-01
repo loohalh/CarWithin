@@ -43,6 +43,22 @@ class InstrumentLoopbackTest {
         }
     }
 
+    // Both PXC sockets carry a full control keepalive every second, even on the auxiliary stream.
+    private fun Socket.pxcReply(auxiliary: Boolean): Int {
+        val input = java.io.PushbackInputStream(getInputStream(), 4)
+        repeat(5) {
+            val head = PxcProtocol.readExact(input, 4)
+            input.unread(head)
+            if (ByteBuffer.wrap(head).order(LITTLE_ENDIAN).int != PxcProtocol.CMD_HEARTBEAT) {
+                return if (auxiliary) PxcProtocol.readAuxiliary(input).command else PxcProtocol.readControl(input).command
+            }
+            val beat = PxcProtocol.readControl(input)
+            assertEquals(0, beat.identifier)
+            assertTrue(beat.payload.isEmpty())
+        }
+        error("未收到 PXC 应答")
+    }
+
     @Test fun vogeAcceptsOnlyConfiguredMediaAndHandlesNewIdr() {
         val session = PxcSession("fixture",{ error("无需设备身份") },PxcLog.get(null),"127.0.0.1",{})
         val data = byteArrayOf(0,0,0,1,0x65,0,0,0)
@@ -56,18 +72,19 @@ class InstrumentLoopbackTest {
                 }
                 connect(10922).use { control ->
                     control.send(PxcProtocol.buildControl(0x10000))
-                    assertEquals(0x10001,PxcProtocol.readControl(control.getInputStream()).command)
+                    assertEquals(0x10001, control.pxcReply(auxiliary = false))
                     connect(10921).use { media ->
                         val config = ByteBuffer.allocate(16).order(LITTLE_ENDIAN).putShort(800).putShort(480).putInt(30).array()
                         media.send(PxcProtocol.buildAuxiliary(16,0,config))
-                        assertEquals(17,PxcProtocol.readAuxiliary(media.getInputStream()).command)
+                        assertEquals(17, media.pxcReply(auxiliary = true))
                         connect(10920).use { video ->
                             repeat(2) {
                                 media.send(PxcProtocol.buildAuxiliary(112))
-                                assertEquals(113,PxcProtocol.readAuxiliary(media.getInputStream()).command)
+                                assertEquals(113, media.pxcReply(auxiliary = true))
                                 media.send(PxcProtocol.buildAuxiliary(114))
                                 assertTrue(session.consumeFrameRequest(1500))
-                                assertTrue(session.isMediaReady())
+                                // The video accept thread can run after the control socket has delivered NEXT.
+                                assertTrue(session.awaitMediaReady(1500))
                                 assertTrue(session.consumeFreshIdrResetRequest())
                                 assertEquals(800,session.negotiatedSize().width)
                                 session.sendAnnexB(data)
@@ -98,6 +115,17 @@ class InstrumentLoopbackTest {
                         answer[7] = 1
                         answer.fill(0,8,12)
                         answer[16] = 2
+                        if (!invalid || model == InstrumentModel.NINEBOT_FIVE) {
+                            val stale = answer.clone()
+                            stale[12] = (stale[12].toInt() xor 1).toByte()
+                            remote.send(DatagramPacket(stale, stale.size, p.socketAddress))
+                        }
+                        if (model == InstrumentModel.NINEBOT_FIVE) {
+                            val second = DatagramPacket(ByteArray(128),128)
+                            remote.receive(second)
+                            assertEquals(p.socketAddress, second.socketAddress)
+                            assertArrayEquals(p.data.copyOf(p.length), second.data.copyOf(second.length))
+                        }
                         if (invalid) answer[12]++
                         remote.send(DatagramPacket(answer,answer.size,p.socketAddress))
                         assertEquals(model.name,!invalid,result.get(2,TimeUnit.SECONDS))

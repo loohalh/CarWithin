@@ -28,7 +28,7 @@ struct StartLocalCarPlayIntent: AppIntent {
 @available(iOS 16.0, *)
 struct StopCarPlayIntent: AppIntent {
     static let title: LocalizedStringResource = "停止 CarPlay"
-    static let openAppWhenRun = true
+    static let openAppWhenRun = false
 
     @MainActor
     func perform() async throws -> some IntentResult {
@@ -44,11 +44,7 @@ struct RecoverDisconnectedCarPlayIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        guard SceneDelegate.deliverRecoveryShortcut() else {
-            throw NSError(domain: "CarWithin.Shortcuts", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: CWL("未找到 CarWithin 接收控制器，已丢弃断联恢复指令。")
-            ])
-        }
+        SceneDelegate.deliverRecoveryShortcut()
         return .result()
     }
 }
@@ -90,10 +86,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         }.first
     }
 
-    static func deliverRecoveryShortcut() -> Bool {
-        guard let receiver = existingReceiver else { return false }
-        receiver.receiveRecoveryShortcut()
-        return true
+    static func deliverRecoveryShortcut() {
+        existingReceiver?.receiveRecoveryShortcut()
     }
 
     static func routeProjection(_ command: ReceiverViewController.ProjectionCommand) {
@@ -101,7 +95,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         if let receiver = existingReceiver {
             receiver.handleProjectionCommand(command)
         } else {
-            pendingProjection = command
+            // A background stop with no scene cancels a queued start; never replay it on a later launch.
+            pendingProjection = command == .start ? .start : nil
         }
     }
 

@@ -36,6 +36,16 @@ class LocalCarLifeHostTest {
     }
 
     @Test
+    fun honorSetupDistinguishesManagerFromEnhancedComponent() {
+        val manager = setOf("com.hihonor.auto")
+        val both = manager + "com.baidu.carlife.honor"
+        assertEquals(true, LocalCarLifeHost.needsHonorSetup(manager::contains))
+        assertEquals(false, LocalCarLifeHost.needsHonorSetup(both::contains))
+        assertEquals(false, LocalCarLifeHost.honorAdapterNeedsSeparateHost(both::contains))
+        assertEquals(false, LocalCarLifeHost.needsHonorSetup(emptySet<String>()::contains))
+    }
+
+    @Test
     fun honorCarConnectIsVisibleButRequiresExplicitSelection() {
         val honor = setOf("com.hihonor.auto", "com.baidu.carlife.honor")
         val hosts = LocalCarLifeHost.installed(honor::contains)
@@ -58,6 +68,18 @@ class LocalCarLifeHostTest {
         // Xiaomi CarWith only opens VIDEO..DATA after the HU version and negotiates 4.1.
         assertEquals(1, LocalCarLifeHost.XIAOMI.protocolMinor)
         assertEquals(true, LocalCarLifeHost.XIAOMI.defersChannels)
+        assertEquals(true, LocalCarLifeHost.XIAOMI.officialDeviceInfo)
+    }
+
+    @Test
+    fun exactCanvasIsDeclaredPerHostRatherThanHardcodedAtCallSite() {
+        // Downstream Baidu component maps a custom canvas back to 16:9 unless the option is sent.
+        assertEquals(true, LocalCarLifeHost.BAIDU_CARLIFE.keepExactCanvas)
+        assertEquals(true, LocalCarLifeHost.OPPO.keepExactCanvas)
+        // Unverified hosts keep their previous behaviour; Xiaomi is covered by officialDeviceInfo.
+        assertEquals(false, LocalCarLifeHost.VIVO_JOVI.keepExactCanvas)
+        assertEquals(false, LocalCarLifeHost.HONOR.keepExactCanvas)
+        assertEquals(false, LocalCarLifeHost.XIAOMI.keepExactCanvas)
         assertEquals(true, LocalCarLifeHost.XIAOMI.officialDeviceInfo)
     }
 }

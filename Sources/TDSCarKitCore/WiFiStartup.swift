@@ -53,6 +53,42 @@ final class WiFiStartup {
     }
 }
 
+// A power stop ends projection, not the driver's request to recover. Ignore
+// the old lease until Wi-Fi drops, the address changes or power returns.
+struct DisconnectRecoverySession {
+    private(set) var started = false
+    private(set) var waitingAfterPowerStop = false
+    private var oldAddress: String?
+
+    mutating func manualStart() {
+        self = Self()
+        started = true
+    }
+
+    mutating func powerStopped(address: String?) {
+        guard started else { return }
+        waitingAfterPowerStop = true
+        oldAddress = address
+    }
+
+    mutating func clearPowerStop() {
+        waitingAfterPowerStop = false
+        oldAddress = nil
+    }
+
+    mutating func accepts(address: String?) -> Bool {
+        guard started else { return false }
+        guard waitingAfterPowerStop else { return true }
+        guard let address else {
+            oldAddress = nil
+            return false
+        }
+        guard address != oldAddress else { return false }
+        clearPowerStop()
+        return true
+    }
+}
+
 // On cancellation DHCP may not yet have assigned an endpoint to suppress.
 // Transfer the stop to the first endpoint on this output, then let normal
 // per-endpoint suppression handle future ticks.
@@ -79,12 +115,23 @@ struct WiFiStartupStability {
     private var since: Double?
     private(set) var lastChange: Double?
 
+    // An address already present at launch needs no transition delay.
+    // A missing initial address, loss or path change still requires settling.
+    private var launchAddress: String?
+    mutating func beginObserving(_ initial: String?) {
+        launchAddress = initial
+        address = initial
+    }
+
     mutating func invalidate() {
+        launchAddress = nil
         address = nil
         since = nil
     }
 
     mutating func stableAddress(_ address: String?, now: Double) -> String? {
+        if let launchAddress, launchAddress == address { return address }
+        launchAddress = nil
         if self.address != address || since == nil {
             self.address = address
             since = now
@@ -92,5 +139,17 @@ struct WiFiStartupStability {
         }
         guard let address, let since, now - since >= 3 else { return nil }
         return address
+    }
+}
+
+/// Keep the configured port for the next launch. Never change TLS or AirPlay.
+enum BrowserHTTP {
+    static func alternate(port: UInt16, https: UInt16?, secure: Bool, airPlay: Bool) -> UInt16? {
+        guard port == 80, !secure, !airPlay else { return nil }
+        return https == 9888 ? 9887 : 9888
+    }
+
+    static func address(host: String, port: UInt16) -> String {
+        port == 80 ? "http://\(host)/" : "http://\(host):\(port)/"
     }
 }
